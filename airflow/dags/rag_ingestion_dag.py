@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta, timezone
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from airflow.decorators import dag, task
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 @dag(
     dag_id="rag_minio_pgvector_ingestion",
     description="Ingest documents from MinIO, deduplicate via SHA-256, embed in batches, and upsert into pgvector.",
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     schedule=None,
     catchup=False,
     max_active_runs=1,

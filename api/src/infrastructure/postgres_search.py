@@ -1,5 +1,7 @@
 import json
+
 import asyncpg
+
 from domain.entities import RetrievedChunk
 
 

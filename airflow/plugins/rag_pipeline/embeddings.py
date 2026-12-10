@@ -1,6 +1,7 @@
 import hashlib
 import math
 import struct
+
 from openai import OpenAI
 
 

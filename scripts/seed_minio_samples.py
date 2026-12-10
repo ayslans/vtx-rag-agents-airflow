@@ -1,7 +1,8 @@
 import os
+
 import boto3
-from botocore.config import Config
 import pymupdf
+from botocore.config import Config
 
 
 def build_sample_pdf() -> bytes:
@@ -43,10 +44,10 @@ def main() -> None:
         "tenant_alpha/arquitetura_rag.pdf": (build_sample_pdf(), "application/pdf"),
         "tenant_beta/politica_lgpd.md": (
             (
-                "# Diretrizes LGPD - Tenant Beta\n\n"
-                "Dados pessoais identificaveis (CPF, e-mail e telefone) devem ser mascarados "
-                "antes de qualquer exportacao ou indexacao em bases analiticas."
-            ).encode("utf-8"),
+                b"# Diretrizes LGPD - Tenant Beta\n\n"
+                b"Dados pessoais identificaveis (CPF, e-mail e telefone) devem ser mascarados "
+                b"antes de qualquer exportacao ou indexacao em bases analiticas."
+            ),
             "text/markdown",
         ),
     }

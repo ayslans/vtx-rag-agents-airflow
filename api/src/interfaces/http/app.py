@@ -1,10 +1,11 @@
+import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-import json
+
 import asyncpg
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
-import httpx
 
 from application.agent_service import RagAgentService
 from infrastructure.airflow_client import AirflowRestClient

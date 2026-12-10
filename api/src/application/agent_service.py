@@ -1,7 +1,8 @@
 import asyncio
-from collections.abc import AsyncGenerator
 import json
+from collections.abc import AsyncGenerator
 from typing import Any
+
 from openai import AsyncOpenAI
 
 from domain.entities import AgentStreamEvent, RetrievedChunk

@@ -1,6 +1,7 @@
-from dataclasses import dataclass
 import hashlib
 import re
+from dataclasses import dataclass
+
 import pymupdf
 
 
