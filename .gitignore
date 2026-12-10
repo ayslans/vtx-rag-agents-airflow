@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Env & Secrets
+.env
+.env.*
+!.env.example
+
+# Airflow & Docker
+airflow/logs/
+airflow/airflow.db
+airflow/webserver_config.py
+.docker/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
