@@ -1,6 +1,7 @@
 # vtx-rag-agents-airflow
 
 [![CI](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Async%20%2B%20SSE-009688?logo=fastapi&logoColor=white)
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.10.4-017CEE?logo=apacheairflow&logoColor=white)
@@ -21,14 +22,14 @@ flowchart LR
         direction TB
         MINIO[("MinIO S3<br/>bucket: raw-documents<br/>&lt;tenant_id&gt;/&lt;file&gt;")]
         DAG_ING["DAG: rag_minio_pgvector_ingestion<br/>TaskFlow + Dynamic Task Mapping<br/>SHA-256 Dedup • PyMuPDF • Batch Embed"]
-        DAG_PRUNE["DAG: rag_agent_memory_pruning<br/>Daily 03:00 UTC • Short-Circuit<br/>Retention • Compaction • VACUUM"]
+        DAG_PRUNE["DAG: rag_agent_memory_pruning<br/>Daily 03:00 UTC • Short-Circuit<br/>Functional Index • Pruning • VACUUM"]
         MINIO --> DAG_ING
     end
 
     subgraph DATA["Unified Data Layer — PostgreSQL 16 (pgvector)"]
         direction TB
         PG_RAG[("Schema: public<br/>documents &amp; document_chunks<br/>HNSW (cosine) + GIN (tsvector)<br/>FORCE RLS + hybrid_search_chunks()")]
-        PG_MEM[("Schema: agent_memory<br/>checkpoints • checkpoint_blobs<br/>checkpoint_writes<br/>Owned by vtx_app")]
+        PG_MEM[("Schema: agent_memory<br/>checkpoints • checkpoint_blobs<br/>checkpoint_writes • Functional TS Index<br/>Owned by vtx_app")]
     end
 
     subgraph ONLINE["Online Plane — FastAPI (Clean Architecture)"]
@@ -70,10 +71,11 @@ flowchart LR
 * **Isolated memory schema:** Checkpoints live in a dedicated `agent_memory` schema (via `search_path=agent_memory,public` on a `psycopg3` `AsyncConnectionPool` with `autocommit=True` and `prepare_threshold=0`), keeping `public` schema DDL locked down.
 * **Tenant-scoped threads:** Thread identifiers are namespaced as `<tenant_id>:<thread_id>`, preventing cross-tenant history access even when two tenants pass the same `thread_id`.
 
-### 5. Automated Checkpoint Pruning & `VACUUM (ANALYZE)`
+### 5. Automated Checkpoint Pruning, Functional Timestamp Index & `VACUUM`
 * **Unbounded state prevention:** The scheduled DAG `rag_agent_memory_pruning` (`0 3 * * *`) applies two policies in a single transaction:
-  1. **TTL expiration (`retention_days`):** Deletes entire inactive threads based on `MAX((checkpoint->>'ts')::timestamptz)`.
+  1. **TTL expiration (`retention_days`):** Deletes entire inactive threads based on `MAX(agent_memory.extract_checkpoint_ts(checkpoint))`.
   2. **Active compaction (`keep_last_n`):** Retains only the latest *N* checkpoints per active thread and cleans up unreferenced `checkpoint_blobs` via `LATERAL jsonb_each_text(checkpoint->'channel_versions')`.
+* **Migration-safe functional index:** An `IMMUTABLE STRICT PARALLEL SAFE` wrapper (`agent_memory.extract_checkpoint_ts(JSONB)`) backs a composite B-tree index (`idx_vtx_checkpoints_thread_ns_ts_desc`) created via `CREATE INDEX CONCURRENTLY IF NOT EXISTS` after `checkpointer.setup()`, eliminating `Sort` nodes in window-function compaction without touching `checkpoint_migrations`.
 * **Safe operations:** Supports `dry_run=true` previews, uses `@task.short_circuit` if tables are not yet initialized, and runs `VACUUM (ANALYZE)` with `autocommit=True` only when rows were actually deleted.
 
 ### 6. Reproducible Local MinIO Build
@@ -90,7 +92,7 @@ vtx-rag-agents-airflow/
 │   ├── Dockerfile                        # Custom Airflow 2.10.4 + PyMuPDF/boto3/pgvector
 │   ├── dags/
 │   │   ├── rag_ingestion_dag.py          # MinIO → SHA-256 → PyMuPDF → pgvector
-│   │   └── agent_memory_pruning_dag.py   # Daily checkpoint retention + VACUUM
+│   │   └── agent_memory_pruning_dag.py   # Daily functional-index pruning + VACUUM
 │   ├── plugins/rag_pipeline/             # Reusable ingestion & pruning modules
 │   └── tests/                            # Unit tests (chunking, embeddings, pruning)
 ├── api/
@@ -105,9 +107,12 @@ vtx-rag-agents-airflow/
 ├── infra/
 │   ├── minio/Dockerfile                  # Multi-stage local MinIO build
 │   └── postgres/                         # Init SQL: airflow_meta, pgvector+RLS, agent_memory
-├── scripts/seed_minio_samples.py         # Multi-tenant sample PDF + Markdown uploader
+├── scripts/
+│   ├── seed_minio_samples.py             # Multi-tenant sample PDF + Markdown uploader
+│   └── test_e2e_stack.py                 # 7-step full-stack E2E verification suite
 ├── docker-compose.yml                    # Full stack (non-conflicting host ports)
-├── Makefile                              # Standardized dev, Docker, DAG & CI commands
+├── Makefile                              # Standardized dev, Docker, DAG, E2E & CI commands
+├── LICENSE                               # MIT License
 └── .env.example                          # Environment variables template
 ```
 
@@ -117,11 +122,11 @@ vtx-rag-agents-airflow/
 
 ### Prerequisites
 * Docker + Docker Compose v2
-* `make` and Python 3.11+ (for local lint/tests)
+* `make` and Python 3.11+ (for local lint, unit tests, and E2E verification)
 
 ### 1. Bootstrap & Start the Stack
 ```bash
-git clone https://github.com/ayslans/vtx-rag-agents-airflow.git
+git clone [https://github.com/ayslans/vtx-rag-agents-airflow.git](https://github.com/ayslans/vtx-rag-agents-airflow.git)
 cd vtx-rag-agents-airflow
 
 make env        # Generates .env with your host AIRFLOW_UID
@@ -139,33 +144,39 @@ make dag-ingest # Unpauses and triggers rag_minio_pgvector_ingestion (default: T
 
 > Re-run `make dag-ingest` to observe SHA-256 deduplication (`indexed: 0, skipped: 2` in `summarize_run`).
 
-### 3. Query Hybrid Search, SSE Agent & Persistent Memory
+### 3. Verify Everything Automatically (E2E)
+```bash
+make venv       # Creates .venv and installs dev dependencies
+make test-e2e   # Runs all 7 live checks: health, seed, dedup, RLS, SSE, restart & pruning
+```
+
+### 4. Query Hybrid Search, SSE Agent & Persistent Memory Manually
 ```bash
 # 1. Healthcheck
-curl -s http://127.0.0.1:8200/health
+curl -s [http://127.0.0.1:8200/health](http://127.0.0.1:8200/health)
 
 # 2. Hybrid Search (RRF + RLS isolated to tenant_alpha)
-curl -s -X POST http://127.0.0.1:8200/v1/search \
+curl -s -X POST [http://127.0.0.1:8200/v1/search](http://127.0.0.1:8200/v1/search) \
   -H "Content-Type: application/json" \
   -H "X-Tenant-ID: tenant_alpha" \
   -d '{"query": "Airflow SHA-256 HNSW", "top_k": 3}' | python3 -m json.tool
 
 # 3. Streaming LangGraph Agent (SSE) with persistent thread_id
-curl -N -X POST http://127.0.0.1:8200/v1/agent/chat \
+curl -N -X POST [http://127.0.0.1:8200/v1/agent/chat](http://127.0.0.1:8200/v1/agent/chat) \
   -H "Content-Type: application/json" \
   -H "X-Tenant-ID: tenant_alpha" \
   -d '{"message": "Como funciona o isolamento multi-tenant?", "thread_id": "demo-01"}'
 
 # 4. Inspect persisted thread history (survives `docker compose restart api`)
-curl -s http://127.0.0.1:8200/v1/agent/threads/demo-01/history \
+curl -s [http://127.0.0.1:8200/v1/agent/threads/demo-01/history](http://127.0.0.1:8200/v1/agent/threads/demo-01/history) \
   -H "X-Tenant-ID: tenant_alpha" | python3 -m json.tool
 
 # 5. Verify cross-tenant isolation (returns total_messages: 0 for tenant_beta)
-curl -s http://127.0.0.1:8200/v1/agent/threads/demo-01/history \
+curl -s [http://127.0.0.1:8200/v1/agent/threads/demo-01/history](http://127.0.0.1:8200/v1/agent/threads/demo-01/history) \
   -H "X-Tenant-ID: tenant_beta" | python3 -m json.tool
 ```
 
-### 4. Trigger Checkpoint Maintenance (Dry-Run or Active)
+### 5. Trigger Checkpoint Maintenance (Dry-Run or Active)
 ```bash
 # Preview eligible checkpoints without deleting
 make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=true
@@ -180,10 +191,10 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 
 | Service | Local URL / Port | Credentials (Default `.env`) |
 | :--- | :--- | :--- |
-| **FastAPI + Swagger UI** | `[http://127.0.0.1:8200/docs](http://127.0.0.1:8200/docs)` | Header `X-Tenant-ID` |
-| **Apache Airflow UI** | `[http://127.0.0.1:8080](http://127.0.0.1:8080)` | `admin` / `admin` |
-| **MinIO Console** | `[http://127.0.0.1:9001](http://127.0.0.1:9001)` | `minioadmin` / `minioadmin_change_me` |
-| **MinIO S3 API** | `[http://127.0.0.1:9000](http://127.0.0.1:9000)` | `minioadmin` / `minioadmin_change_me` |
+| **FastAPI + Swagger UI** | `http://127.0.0.1:8200/docs` | Header `X-Tenant-ID` |
+| **Apache Airflow UI** | `http://127.0.0.1:8080` | `admin` / `admin` |
+| **MinIO Console** | `http://127.0.0.1:9001` | `minioadmin` / `minioadmin_change_me` |
+| **MinIO S3 API** | `http://127.0.0.1:9000` | `minioadmin` / `minioadmin_change_me` |
 | **PostgreSQL (`pgvector`)** | `127.0.0.1:5632` | `vtx_admin` / `vtx_secret_change_me` (`vtx_app` for API) |
 
 ### HTTP API Summary
@@ -200,15 +211,22 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 
 ## Testing & CI
 
-Run the exact same checks enforced by GitHub Actions (`.github/workflows/ci.yml`) locally:
+Run the exact same checks enforced by GitHub Actions (`.github/workflows/ci.yml`) plus the live full-stack E2E suite:
 
 ```bash
-make venv   # Creates .venv and installs dev dependencies
-make ci     # Runs Ruff lint + 13 Pytest unit tests (API + Airflow pipelines)
+make ci        # Runs Ruff lint + 14 Pytest unit tests (API + Airflow pipelines)
+make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart & pruning)
 ```
 
 | Suite | Coverage Highlights |
 | :--- | :--- |
 | **Ruff Lint** | `E`, `F`, `I`, `UP`, `B` rules across `api/`, `airflow/`, and `scripts/` |
 | **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, Airflow DAG-as-a-Tool trigger |
-| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, L2-normalized mock embeddings, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)` |
+| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, L2-normalized mock embeddings, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)` |
+| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability |
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
