@@ -26,6 +26,32 @@ from interfaces.http.schemas import (
 )
 
 
+async def _ensure_checkpoint_pruning_index(checkpoint_pool: AsyncConnectionPool) -> None:
+    async with checkpoint_pool.connection() as conn:
+        await conn.execute(
+            """
+            CREATE OR REPLACE FUNCTION agent_memory.extract_checkpoint_ts(cp JSONB)
+            RETURNS TIMESTAMPTZ
+            LANGUAGE sql
+            IMMUTABLE
+            STRICT
+            PARALLEL SAFE
+            AS $$ SELECT (cp->>'ts')::timestamptz; $$;
+            """
+        )
+        await conn.execute(
+            """
+            CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_vtx_checkpoints_thread_ns_ts_desc
+            ON agent_memory.checkpoints (
+                thread_id,
+                checkpoint_ns,
+                agent_memory.extract_checkpoint_ts(checkpoint) DESC,
+                checkpoint_id DESC
+            );
+            """
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = Settings()
@@ -45,6 +71,7 @@ async def lifespan(app: FastAPI):
     await checkpoint_pool.open()
     checkpointer = AsyncPostgresSaver(checkpoint_pool)
     await checkpointer.setup()
+    await _ensure_checkpoint_pruning_index(checkpoint_pool)
 
     http_client = httpx.AsyncClient()
     embedder = AsyncEmbedder(

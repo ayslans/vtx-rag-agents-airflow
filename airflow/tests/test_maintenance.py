@@ -1,6 +1,6 @@
 from typing import Any
 
-from rag_pipeline.maintenance import TARGET_TABLES, CheckpointPruner
+from rag_pipeline.maintenance import PRUNING_INDEX_NAME, TARGET_TABLES, CheckpointPruner
 
 
 class _FakeCursor:
@@ -52,6 +52,21 @@ class _FakeConn:
         self.closed = True
 
 
+def test_ensure_pruning_index_uses_autocommit_and_concurrently() -> None:
+    cursor = _FakeCursor(fetch_values=[], rowcounts=[])
+    conn = _FakeConn(cursor)
+    pruner = CheckpointPruner("postgresql://test", connect_fn=lambda _: conn)
+
+    index_name = pruner.ensure_pruning_index()
+
+    assert conn.autocommit is True
+    assert index_name == PRUNING_INDEX_NAME
+    assert len(cursor.executed_sql) == 3
+    assert "IMMUTABLE" in cursor.executed_sql[0]
+    assert "OWNER TO vtx_app" in cursor.executed_sql[1]
+    assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {PRUNING_INDEX_NAME}" in cursor.executed_sql[2]
+
+
 def test_prune_dry_run_rolls_back_and_does_not_delete() -> None:
     cursor = _FakeCursor(fetch_values=[(5,), (12,)], rowcounts=[])
     conn = _FakeConn(cursor)
@@ -65,6 +80,7 @@ def test_prune_dry_run_rolls_back_and_does_not_delete() -> None:
     assert conn.rolled_back is True
     assert conn.committed is False
     assert all("DELETE FROM" not in sql for sql in cursor.executed_sql)
+    assert all("agent_memory.extract_checkpoint_ts" in sql for sql in cursor.executed_sql)
 
 
 def test_prune_executes_deletes_and_orphan_blob_cleanup() -> None:
@@ -81,6 +97,7 @@ def test_prune_executes_deletes_and_orphan_blob_cleanup() -> None:
     assert stats.deleted_blobs == 4
     assert stats.total_deleted == 21
     assert conn.committed is True
+    assert any("agent_memory.extract_checkpoint_ts" in sql for sql in cursor.executed_sql)
     assert any("channel_versions" in sql for sql in cursor.executed_sql)
 
 

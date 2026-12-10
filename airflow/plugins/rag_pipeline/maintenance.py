@@ -2,6 +2,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
+PRUNING_INDEX_NAME = "idx_vtx_checkpoints_thread_ns_ts_desc"
+
 TARGET_TABLES = (
     "agent_memory.checkpoints",
     "agent_memory.checkpoint_blobs",
@@ -61,6 +63,38 @@ class CheckpointPruner:
         finally:
             conn.close()
 
+    def ensure_pruning_index(self) -> str:
+        conn = self._connect()
+        conn.autocommit = True
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION agent_memory.extract_checkpoint_ts(cp JSONB)
+                    RETURNS TIMESTAMPTZ
+                    LANGUAGE sql
+                    IMMUTABLE
+                    STRICT
+                    PARALLEL SAFE
+                    AS $$ SELECT (cp->>'ts')::timestamptz; $$
+                    """
+                )
+                cur.execute("ALTER FUNCTION agent_memory.extract_checkpoint_ts(JSONB) OWNER TO vtx_app")
+                cur.execute(
+                    f"""
+                    CREATE INDEX CONCURRENTLY IF NOT EXISTS {PRUNING_INDEX_NAME}
+                    ON agent_memory.checkpoints (
+                        thread_id,
+                        checkpoint_ns,
+                        agent_memory.extract_checkpoint_ts(checkpoint) DESC,
+                        checkpoint_id DESC
+                    )
+                    """
+                )
+            return PRUNING_INDEX_NAME
+        finally:
+            conn.close()
+
     def prune(
         self,
         retention_days: int = 30,
@@ -108,7 +142,8 @@ class CheckpointPruner:
                 SELECT thread_id, checkpoint_ns
                 FROM agent_memory.checkpoints
                 GROUP BY thread_id, checkpoint_ns
-                HAVING MAX((checkpoint->>'ts')::timestamptz) < NOW() - make_interval(days => %s)
+                HAVING MAX(agent_memory.extract_checkpoint_ts(checkpoint))
+                    < NOW() - make_interval(days => %s)
             )
             SELECT COUNT(*)
             FROM agent_memory.checkpoints c
@@ -125,7 +160,8 @@ class CheckpointPruner:
                 SELECT thread_id, checkpoint_ns
                 FROM agent_memory.checkpoints
                 GROUP BY thread_id, checkpoint_ns
-                HAVING MAX((checkpoint->>'ts')::timestamptz) < NOW() - make_interval(days => %s)
+                HAVING MAX(agent_memory.extract_checkpoint_ts(checkpoint))
+                    < NOW() - make_interval(days => %s)
             ),
             ranked AS (
                 SELECT
@@ -134,7 +170,8 @@ class CheckpointPruner:
                     c.checkpoint_id,
                     ROW_NUMBER() OVER (
                         PARTITION BY c.thread_id, c.checkpoint_ns
-                        ORDER BY (c.checkpoint->>'ts')::timestamptz DESC, c.checkpoint_id DESC
+                        ORDER BY agent_memory.extract_checkpoint_ts(c.checkpoint) DESC,
+                                 c.checkpoint_id DESC
                     ) AS rn
                 FROM agent_memory.checkpoints c
                 WHERE NOT EXISTS (
@@ -164,7 +201,8 @@ class CheckpointPruner:
                 SELECT thread_id, checkpoint_ns
                 FROM agent_memory.checkpoints
                 GROUP BY thread_id, checkpoint_ns
-                HAVING MAX((checkpoint->>'ts')::timestamptz) < NOW() - make_interval(days => %s)
+                HAVING MAX(agent_memory.extract_checkpoint_ts(checkpoint))
+                    < NOW() - make_interval(days => %s)
             )
             DELETE FROM agent_memory.checkpoint_writes w
             USING expired_threads e
@@ -180,7 +218,8 @@ class CheckpointPruner:
                 SELECT thread_id, checkpoint_ns
                 FROM agent_memory.checkpoints
                 GROUP BY thread_id, checkpoint_ns
-                HAVING MAX((checkpoint->>'ts')::timestamptz) < NOW() - make_interval(days => %s)
+                HAVING MAX(agent_memory.extract_checkpoint_ts(checkpoint))
+                    < NOW() - make_interval(days => %s)
             )
             DELETE FROM agent_memory.checkpoint_blobs b
             USING expired_threads e
@@ -196,7 +235,8 @@ class CheckpointPruner:
                 SELECT thread_id, checkpoint_ns
                 FROM agent_memory.checkpoints
                 GROUP BY thread_id, checkpoint_ns
-                HAVING MAX((checkpoint->>'ts')::timestamptz) < NOW() - make_interval(days => %s)
+                HAVING MAX(agent_memory.extract_checkpoint_ts(checkpoint))
+                    < NOW() - make_interval(days => %s)
             )
             DELETE FROM agent_memory.checkpoints c
             USING expired_threads e
@@ -215,7 +255,8 @@ class CheckpointPruner:
                     checkpoint_id,
                     ROW_NUMBER() OVER (
                         PARTITION BY thread_id, checkpoint_ns
-                        ORDER BY (checkpoint->>'ts')::timestamptz DESC, checkpoint_id DESC
+                        ORDER BY agent_memory.extract_checkpoint_ts(checkpoint) DESC,
+                                 checkpoint_id DESC
                     ) AS rn
                 FROM agent_memory.checkpoints
             ),
@@ -243,7 +284,8 @@ class CheckpointPruner:
                     checkpoint_id,
                     ROW_NUMBER() OVER (
                         PARTITION BY thread_id, checkpoint_ns
-                        ORDER BY (checkpoint->>'ts')::timestamptz DESC, checkpoint_id DESC
+                        ORDER BY agent_memory.extract_checkpoint_ts(checkpoint) DESC,
+                                 checkpoint_id DESC
                     ) AS rn
                 FROM agent_memory.checkpoints
             ),

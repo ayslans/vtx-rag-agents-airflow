@@ -46,6 +46,13 @@ def rag_agent_memory_pruning():
         return exists
 
     @task
+    def ensure_pruning_index() -> str:
+        cfg = PipelineConfig.from_env()
+        index_name = CheckpointPruner(cfg.rag_db_url).ensure_pruning_index()
+        logger.info("Verified functional pruning index: %s", index_name)
+        return index_name
+
+    @task
     def prune_checkpoints() -> dict[str, Any]:
         ctx = get_current_context()
         retention_days = int(ctx["params"]["retention_days"])
@@ -82,8 +89,9 @@ def rag_agent_memory_pruning():
         return {"vacuumed": True, "tables": tables}
 
     ready = verify_checkpoint_tables()
+    indexed = ensure_pruning_index()
     pruning_stats = prune_checkpoints()
-    ready >> pruning_stats >> vacuum_tables(pruning_stats)
+    ready >> indexed >> pruning_stats >> vacuum_tables(pruning_stats)
 
 
 rag_agent_memory_pruning()
