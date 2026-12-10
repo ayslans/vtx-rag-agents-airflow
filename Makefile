@@ -17,7 +17,7 @@ DRY_RUN   ?= true
 
 .PHONY: help env venv build up down restart ps logs reset db-shell \
 	    seed dags-sync dag-ingest dag-prune \
-	    lint lint-fix test-api test-airflow test ci
+	    lint lint-fix test-api test-airflow test test-e2e ci
 
 help: ## Lista os comandos disponíveis
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -91,5 +91,8 @@ test-airflow: ## Executa a suíte Pytest do pipeline Airflow (ingestão e prunin
 	PYTHONPATH=airflow/plugins $(PYTEST) -v airflow/tests
 
 test: test-api test-airflow ## Executa todas as suítes de testes unitários
+
+test-e2e: ## Valida a stack Docker completa (MinIO, Airflow, RLS, SSE, restart e pruning)
+	$(PYTHON) scripts/test_e2e_stack.py
 
 ci: lint test ## Simula o pipeline completo do GitHub Actions localmente

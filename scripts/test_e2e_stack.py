@@ -1,0 +1,340 @@
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import psycopg
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_env(env_path: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    if env_path.exists():
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            env.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    return env
+
+
+def log_step(title: str) -> None:
+    print(f"\n==> {title}")
+
+
+def log_pass(detail: str) -> None:
+    print(f"  [PASS] {detail}")
+
+
+def wait_for_api_health(client: httpx.Client, api_url: str, timeout: int = 45) -> dict:
+    deadline = time.monotonic() + timeout
+    last_error = "timeout"
+    while time.monotonic() < deadline:
+        try:
+            resp = client.get(f"{api_url}/health", timeout=5.0)
+            if resp.status_code == 200:
+                return resp.json()
+            last_error = f"HTTP {resp.status_code}: {resp.text}"
+        except httpx.HTTPError as exc:
+            last_error = str(exc)
+        time.sleep(1.5)
+    raise RuntimeError(f"API did not become healthy within {timeout}s ({last_error})")
+
+
+def unpause_dag(client: httpx.Client, airflow_url: str, auth: tuple[str, str], dag_id: str) -> None:
+    resp = client.patch(
+        f"{airflow_url}/dags/{dag_id}",
+        json={"is_paused": False},
+        auth=auth,
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+
+
+def wait_for_dag_run(
+    client: httpx.Client,
+    airflow_url: str,
+    auth: tuple[str, str],
+    dag_id: str,
+    dag_run_id: str,
+    timeout: int = 120,
+) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        resp = client.get(
+            f"{airflow_url}/dags/{dag_id}/dagRuns/{dag_run_id}",
+            auth=auth,
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        state = data.get("state")
+        if state == "success":
+            return data
+        if state in {"failed", "upstream_failed"}:
+            raise RuntimeError(f"DAG '{dag_id}' run '{dag_run_id}' ended in state='{state}'")
+        time.sleep(2.0)
+    raise TimeoutError(f"DAG '{dag_id}' run '{dag_run_id}' timed out after {timeout}s")
+
+
+def send_sse_chat(
+    client: httpx.Client,
+    api_url: str,
+    tenant_id: str,
+    message: str,
+    thread_id: str,
+) -> tuple[list[str], str]:
+    events: list[str] = []
+    tokens: list[str] = []
+    current_event = ""
+
+    with client.stream(
+        "POST",
+        f"{api_url}/v1/agent/chat",
+        headers={"X-Tenant-ID": tenant_id},
+        json={"message": message, "thread_id": thread_id, "top_k": 3},
+        timeout=30.0,
+    ) as resp:
+        resp.raise_for_status()
+        content_type = resp.headers.get("content-type", "")
+        assert content_type.startswith("text/event-stream"), f"Unexpected content-type: {content_type}"
+        for line in resp.iter_lines():
+            if line.startswith("event:"):
+                current_event = line.split(":", 1)[1].strip()
+                events.append(current_event)
+            elif line.startswith("data:") and current_event == "token":
+                payload = json.loads(line.split(":", 1)[1].strip())
+                tokens.append(str(payload.get("content", "")))
+
+    return events, "".join(tokens).strip()
+
+
+def run_e2e() -> None:
+    env = load_env(ROOT_DIR / ".env")
+    api_port = env.get("API_PORT", "8200")
+    airflow_port = env.get("AIRFLOW_PORT", "8080")
+    pg_host = env.get("POSTGRES_HOST", "127.0.0.1")
+    pg_port = env.get("POSTGRES_PORT", "5632")
+    pg_db = env.get("POSTGRES_DB", "vtx_rag")
+    pg_admin_user = env.get("POSTGRES_USER", "vtx_admin")
+    pg_admin_pass = env.get("POSTGRES_PASSWORD", "vtx_secret_change_me")
+
+    api_url = f"http://127.0.0.1:{api_port}"
+    airflow_url = f"http://127.0.0.1:{airflow_port}/api/v1"
+    airflow_auth = (env.get("AIRFLOW_WWW_USER", "admin"), env.get("AIRFLOW_WWW_PASSWORD", "admin"))
+    admin_dsn = f"postgresql://{pg_admin_user}:{pg_admin_pass}@{pg_host}:{pg_port}/{pg_db}"
+    app_dsn = f"postgresql://vtx_app:vtx_app_secret@{pg_host}:{pg_port}/{pg_db}"
+
+    thread_id = f"e2e-{uuid4().hex[:8]}"
+    scoped_thread = f"tenant_alpha:{thread_id}"
+
+    with httpx.Client() as client:
+        # 1. Healthcheck
+        log_step("1/7 Validating FastAPI health & checkpointer")
+        health = wait_for_api_health(client, api_url)
+        assert health.get("status") == "ok", f"Unexpected health: {health}"
+        assert health.get("checkpointer") == "postgres", f"Expected postgres checkpointer: {health}"
+        log_pass(f"API healthy at {api_url} (mock_mode={health.get('mock_mode')})")
+
+        # 2. Seed MinIO
+        log_step("2/7 Seeding multi-tenant sample files into MinIO")
+        seed_script = (ROOT_DIR / "scripts" / "seed_minio_samples.py").read_bytes()
+        subprocess.run(
+            ["docker", "compose", "exec", "-T", "airflow-scheduler", "python", "-"],
+            cwd=ROOT_DIR,
+            input=seed_script,
+            check=True,
+        )
+        log_pass("Sample PDF (tenant_alpha) and Markdown (tenant_beta) uploaded to MinIO")
+
+        # 3. Airflow Ingestion + SHA-256 Deduplication
+        log_step("3/7 Running Airflow ingestion DAG & validating SHA-256 deduplication")
+        unpause_dag(client, airflow_url, airflow_auth, "rag_minio_pgvector_ingestion")
+
+        trig_1 = client.post(
+            f"{api_url}/v1/ingestion/trigger",
+            headers={"X-Tenant-ID": "all"},
+            json={"mock_embeddings": True},
+            timeout=15.0,
+        )
+        trig_1.raise_for_status()
+        run_1_id = trig_1.json()["dag_run_id"]
+        wait_for_dag_run(client, airflow_url, airflow_auth, "rag_minio_pgvector_ingestion", run_1_id)
+
+        with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM documents WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
+            docs_after_first = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM document_chunks WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
+            chunks_after_first = int(cur.fetchone()[0])
+
+        assert docs_after_first >= 2, f"Expected >= 2 documents, got {docs_after_first}"
+        assert chunks_after_first >= 3, f"Expected >= 3 chunks, got {chunks_after_first}"
+        log_pass(f"Run 1 succeeded ({run_1_id}): {docs_after_first} docs, {chunks_after_first} chunks")
+
+        trig_2 = client.post(
+            f"{api_url}/v1/ingestion/trigger",
+            headers={"X-Tenant-ID": "all"},
+            json={"mock_embeddings": True},
+            timeout=15.0,
+        )
+        trig_2.raise_for_status()
+        run_2_id = trig_2.json()["dag_run_id"]
+        wait_for_dag_run(client, airflow_url, airflow_auth, "rag_minio_pgvector_ingestion", run_2_id)
+
+        with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM documents WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
+            docs_after_second = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM document_chunks WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
+            chunks_after_second = int(cur.fetchone()[0])
+
+        assert docs_after_second == docs_after_first, "SHA-256 deduplication failed on documents"
+        assert chunks_after_second == chunks_after_first, "SHA-256 deduplication failed on chunks"
+        log_pass(f"Run 2 deduplicated cleanly ({run_2_id}): counts unchanged")
+
+        # 4. Hybrid Search + RLS Enforcement
+        log_step("4/7 Validating Hybrid Search (RRF) & strict RLS multi-tenant isolation")
+        missing_hdr = client.post(f"{api_url}/v1/search", json={"query": "HNSW", "top_k": 3}, timeout=15.0)
+        assert missing_hdr.status_code == 400, f"Expected 400 without X-Tenant-ID, got {missing_hdr.status_code}"
+
+        alpha_resp = client.post(
+            f"{api_url}/v1/search",
+            headers={"X-Tenant-ID": "tenant_alpha"},
+            json={"query": "Airflow SHA-256 HNSW", "top_k": 5},
+            timeout=15.0,
+        )
+        alpha_resp.raise_for_status()
+        alpha_hits = alpha_resp.json()["hits"]
+        assert alpha_hits, "Expected hits for tenant_alpha"
+        assert all(h["metadata"].get("filename") == "arquitetura_rag.pdf" for h in alpha_hits)
+
+        cross_resp = client.post(
+            f"{api_url}/v1/search",
+            headers={"X-Tenant-ID": "tenant_alpha"},
+            json={"query": "LGPD CPF mascarados", "top_k": 5},
+            timeout=15.0,
+        )
+        cross_resp.raise_for_status()
+        assert all("politica_lgpd" not in str(h) for h in cross_resp.json()["hits"])
+
+        beta_resp = client.post(
+            f"{api_url}/v1/search",
+            headers={"X-Tenant-ID": "tenant_beta"},
+            json={"query": "LGPD CPF mascarados", "top_k": 5},
+            timeout=15.0,
+        )
+        beta_resp.raise_for_status()
+        beta_hits = beta_resp.json()["hits"]
+        assert beta_hits, "Expected hits for tenant_beta"
+        assert all(h["metadata"].get("filename") == "politica_lgpd.md" for h in beta_hits)
+
+        with psycopg.connect(app_dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM documents")
+            unscoped_count = int(cur.fetchone()[0])
+            assert unscoped_count == 0, f"RLS leak: vtx_app saw {unscoped_count} rows without app.current_tenant"
+        log_pass("RLS enforced at HTTP and PostgreSQL (vtx_app) levels with zero cross-tenant leakage")
+
+        # 5. LangGraph SSE Multi-turn Chat + Thread Isolation
+        log_step(f"5/7 Running multi-turn LangGraph SSE chat (thread_id={thread_id})")
+        ev1, txt1 = send_sse_chat(client, api_url, "tenant_alpha", "Como funciona o indice HNSW?", thread_id)
+        assert "sources" in ev1 and "token" in ev1 and ev1[-1] == "done", f"Unexpected SSE turn 1: {ev1}"
+        assert txt1, "Empty token stream on turn 1"
+
+        ev2, txt2 = send_sse_chat(client, api_url, "tenant_alpha", "E o isolamento RLS?", thread_id)
+        assert "sources" in ev2 and "token" in ev2 and ev2[-1] == "done", f"Unexpected SSE turn 2: {ev2}"
+        assert txt2, "Empty token stream on turn 2"
+
+        hist_alpha = client.get(
+            f"{api_url}/v1/agent/threads/{thread_id}/history",
+            headers={"X-Tenant-ID": "tenant_alpha"},
+            timeout=15.0,
+        )
+        hist_alpha.raise_for_status()
+        assert hist_alpha.json()["total_messages"] == 4, f"Expected 4 messages, got {hist_alpha.json()}"
+
+        hist_beta = client.get(
+            f"{api_url}/v1/agent/threads/{thread_id}/history",
+            headers={"X-Tenant-ID": "tenant_beta"},
+            timeout=15.0,
+        )
+        hist_beta.raise_for_status()
+        assert hist_beta.json()["total_messages"] == 0, "Cross-tenant thread history leak detected"
+        log_pass("Multi-turn SSE succeeded (4 messages persisted for tenant_alpha; 0 visible to tenant_beta)")
+
+        # 6. Persistence Across Container Restart
+        log_step("6/7 Restarting FastAPI container & validating PostgresSaver persistence")
+        subprocess.run(["docker", "compose", "restart", "api"], cwd=ROOT_DIR, check=True)
+        wait_for_api_health(client, api_url)
+
+        hist_after_restart = client.get(
+            f"{api_url}/v1/agent/threads/{thread_id}/history",
+            headers={"X-Tenant-ID": "tenant_alpha"},
+            timeout=15.0,
+        )
+        hist_after_restart.raise_for_status()
+        assert hist_after_restart.json()["total_messages"] == 4, "Thread history lost after API restart"
+        log_pass("Persisted LangGraph history survived `docker compose restart api` intact")
+
+        # 7. Checkpoint Pruning DAG + Post-compaction Readability
+        log_step("7/7 Running agent_memory pruning DAG & verifying post-compaction integrity")
+        with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM agent_memory.checkpoints WHERE thread_id = %s",
+                (scoped_thread,),
+            )
+            before_prune = int(cur.fetchone()[0])
+
+        assert before_prune > 2, f"Expected > 2 checkpoints before pruning, got {before_prune}"
+
+        unpause_dag(client, airflow_url, airflow_auth, "rag_agent_memory_pruning")
+        prune_resp = client.post(
+            f"{airflow_url}/dags/rag_agent_memory_pruning/dagRuns",
+            json={
+                "conf": {
+                    "retention_days": 30,
+                    "keep_last_n": 2,
+                    "dry_run": False,
+                    "run_vacuum": True,
+                }
+            },
+            auth=airflow_auth,
+            timeout=15.0,
+        )
+        prune_resp.raise_for_status()
+        prune_run_id = prune_resp.json()["dag_run_id"]
+        wait_for_dag_run(client, airflow_url, airflow_auth, "rag_agent_memory_pruning", prune_run_id)
+
+        with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM agent_memory.checkpoints WHERE thread_id = %s",
+                (scoped_thread,),
+            )
+            after_prune = int(cur.fetchone()[0])
+
+        assert after_prune == 2, f"Expected 2 checkpoints after compaction, got {after_prune}"
+
+        hist_after_prune = client.get(
+            f"{api_url}/v1/agent/threads/{thread_id}/history",
+            headers={"X-Tenant-ID": "tenant_alpha"},
+            timeout=15.0,
+        )
+        hist_after_prune.raise_for_status()
+        assert hist_after_prune.json()["total_messages"] == 4, "History corrupted after blob pruning"
+        log_pass(
+            f"Pruning compacted checkpoints ({before_prune} -> {after_prune}) and preserved full thread history"
+        )
+
+    print("\nALL 7 E2E CHECKS PASSED!")
+
+
+if __name__ == "__main__":
+    try:
+        run_e2e()
+    except Exception as exc:
+        print(f"\n[FAIL] E2E verification failed: {exc}", file=sys.stderr)
+        sys.exit(1)
