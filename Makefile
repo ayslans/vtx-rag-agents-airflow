@@ -2,7 +2,22 @@
 -include .env
 export
 
-.PHONY: help env up down restart ps logs reset db-shell api-lint api-test
+VENV      ?= .venv
+PYTHON    := $(abspath $(VENV)/bin/python)
+PIP       := $(abspath $(VENV)/bin/pip)
+RUFF      := $(abspath $(VENV)/bin/ruff)
+PYTEST    := $(abspath $(VENV)/bin/pytest)
+
+# Parâmetros opcionais para trigger das DAGs
+TENANT    ?= all
+MOCK      ?= true
+RETENTION ?= 30
+KEEP_LAST ?= 10
+DRY_RUN   ?= true
+
+.PHONY: help env venv build up down restart ps logs reset db-shell \
+	    seed dags-sync dag-ingest dag-prune \
+	    lint lint-fix test-api test-airflow test ci
 
 help: ## Lista os comandos disponíveis
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -17,7 +32,15 @@ env: ## Gera o .env local a partir do .env.example com o UID da WSL
 	  echo ".env já existe (nenhuma alteração feita)."; \
 	fi
 
+venv: ## Cria .venv local e instala dependências de lint e testes
+	@if [ ! -d "$(VENV)" ]; then python3 -m venv "$(VENV)"; fi
+	$(PIP) install -q -e "./api[dev]" pymupdf==1.25.3
+
+build: env ## Constrói as imagens locais (Airflow, MinIO e API) sem race condition
+	docker compose build airflow-init minio api
+
 up: env ## Sobe toda a stack Docker em background
+	mkdir -p airflow/logs
 	docker compose up -d
 
 down: ## Para e remove os containers mantendo os volumes
@@ -26,9 +49,9 @@ down: ## Para e remove os containers mantendo os volumes
 restart: down up ## Reinicia todos os serviços
 
 ps: ## Exibe o status dos containers
-	docker compose ps
+	docker compose ps -a
 
-logs: ## Acompanha os logs em tempo real (ex: make logs s=postgres)
+logs: ## Acompanha os logs em tempo real (ex: make logs s=api)
 	docker compose logs -f $(s)
 
 reset: ## Remove containers e volumes de dados (zera banco e MinIO)
@@ -37,8 +60,36 @@ reset: ## Remove containers e volumes de dados (zera banco e MinIO)
 db-shell: ## Abre o console psql dentro do container do PostgreSQL
 	docker compose exec postgres psql -U $${POSTGRES_USER} -d $${POSTGRES_DB}
 
-api-lint: ## Executa lint na API com Ruff
-	cd api && ruff check src tests
+seed: ## Envia os documentos de amostra (PDF + Markdown) ao bucket MinIO
+	docker compose exec -T airflow-scheduler python - < scripts/seed_minio_samples.py
 
-api-test: ## Executa testes unitários da API com Pytest
-	cd api && pytest -v
+dags-sync: ## Resserializa DAGs no Airflow e verifica erros de importação
+	docker compose exec airflow-scheduler airflow dags reserialize
+	docker compose exec airflow-scheduler airflow dags list-import-errors
+	docker compose exec airflow-scheduler airflow dags list
+
+dag-ingest: ## Dispara a DAG de ingestão (ex: make dag-ingest TENANT=tenant_alpha MOCK=true)
+	docker compose exec airflow-scheduler airflow dags unpause rag_minio_pgvector_ingestion
+	docker compose exec airflow-scheduler airflow dags trigger rag_minio_pgvector_ingestion \
+	  --conf '{"tenant_id": "$(TENANT)", "mock_embeddings": $(MOCK)}'
+
+dag-prune: ## Dispara a DAG de pruning de checkpoints (ex: make dag-prune KEEP_LAST=5 DRY_RUN=false)
+	docker compose exec airflow-scheduler airflow dags unpause rag_agent_memory_pruning
+	docker compose exec airflow-scheduler airflow dags trigger rag_agent_memory_pruning \
+	  --conf '{"retention_days": $(RETENTION), "keep_last_n": $(KEEP_LAST), "dry_run": $(DRY_RUN), "run_vacuum": true}'
+
+lint: ## Executa Ruff em toda a base Python (mesma regra do CI)
+	$(RUFF) check --config api/pyproject.toml api airflow/plugins airflow/dags airflow/tests scripts
+
+lint-fix: ## Aplica correções automáticas do Ruff
+	$(RUFF) check --fix --config api/pyproject.toml api airflow/plugins airflow/dags airflow/tests scripts
+
+test-api: ## Executa a suíte Pytest da API FastAPI + LangGraph
+	cd api && $(PYTEST) -v
+
+test-airflow: ## Executa a suíte Pytest do pipeline Airflow (ingestão e pruning)
+	PYTHONPATH=airflow/plugins $(PYTEST) -v airflow/tests
+
+test: test-api test-airflow ## Executa todas as suítes de testes unitários
+
+ci: lint test ## Simula o pipeline completo do GitHub Actions localmente
