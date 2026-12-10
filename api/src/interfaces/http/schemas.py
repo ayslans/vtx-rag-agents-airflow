@@ -25,6 +25,19 @@ class SearchResponse(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=2, max_length=2000)
     top_k: int = Field(default=5, ge=1, le=10)
+    thread_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class ThreadMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ThreadHistoryResponse(BaseModel):
+    tenant_id: str
+    thread_id: str
+    total_messages: int
+    messages: list[ThreadMessage]
 
 
 class TriggerIngestionRequest(BaseModel):

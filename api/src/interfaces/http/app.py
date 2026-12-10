@@ -6,6 +6,9 @@ import asyncpg
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from application.agent_service import RagAgentService
 from infrastructure.airflow_client import AirflowRestClient
@@ -17,6 +20,8 @@ from interfaces.http.schemas import (
     SearchHit,
     SearchRequest,
     SearchResponse,
+    ThreadHistoryResponse,
+    ThreadMessage,
     TriggerIngestionRequest,
 )
 
@@ -25,8 +30,23 @@ from interfaces.http.schemas import (
 async def lifespan(app: FastAPI):
     settings = Settings()
     pool = await asyncpg.create_pool(dsn=settings.asyncpg_dsn, min_size=2, max_size=10)
-    http_client = httpx.AsyncClient()
+    checkpoint_pool = AsyncConnectionPool(
+        conninfo=settings.asyncpg_dsn,
+        min_size=1,
+        max_size=10,
+        open=False,
+        kwargs={
+            "autocommit": True,
+            "prepare_threshold": 0,
+            "row_factory": dict_row,
+            "options": "-c search_path=agent_memory,public",
+        },
+    )
+    await checkpoint_pool.open()
+    checkpointer = AsyncPostgresSaver(checkpoint_pool)
+    await checkpointer.setup()
 
+    http_client = httpx.AsyncClient()
     embedder = AsyncEmbedder(
         api_key=settings.openai_api_key,
         model=settings.embedding_model,
@@ -44,6 +64,7 @@ async def lifespan(app: FastAPI):
 
     app.state.settings = settings
     app.state.pool = pool
+    app.state.checkpoint_pool = checkpoint_pool
     app.state.airflow = airflow_client
     app.state.agent_service = RagAgentService(
         embedder=embedder,
@@ -52,15 +73,17 @@ async def lifespan(app: FastAPI):
         openai_api_key=settings.openai_api_key,
         llm_model=settings.llm_model,
         use_mock=settings.use_mock_llm,
+        checkpointer=checkpointer,
     )
     try:
         yield
     finally:
         await http_client.aclose()
+        await checkpoint_pool.close()
         await pool.close()
 
 
-app = FastAPI(title="VTX RAG Agents API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="VTX RAG Agents API", version="0.2.0", lifespan=lifespan)
 
 
 def require_tenant(x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID")) -> str:
@@ -78,7 +101,11 @@ def get_agent_service(request: Request) -> RagAgentService:
 async def health(request: Request) -> dict[str, str | bool]:
     async with request.app.state.pool.acquire() as conn:
         await conn.fetchval("SELECT 1")
-    return {"status": "ok", "mock_mode": request.app.state.settings.use_mock_llm}
+    return {
+        "status": "ok",
+        "mock_mode": request.app.state.settings.use_mock_llm,
+        "checkpointer": "postgres",
+    }
 
 
 @app.post("/v1/search", response_model=SearchResponse)
@@ -111,11 +138,31 @@ async def agent_chat_sse(
     service: RagAgentService = Depends(get_agent_service),
 ) -> StreamingResponse:
     async def event_stream() -> AsyncGenerator[str, None]:
-        async for evt in service.stream_chat(tenant_id=tenant_id, message=body.message, top_k=body.top_k):
+        async for evt in service.stream_chat(
+            tenant_id=tenant_id,
+            message=body.message,
+            top_k=body.top_k,
+            thread_id=body.thread_id,
+        ):
             data_json = json.dumps(evt.data, ensure_ascii=False)
             yield f"event: {evt.event}\ndata: {data_json}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.get("/v1/agent/threads/{thread_id}/history", response_model=ThreadHistoryResponse)
+async def thread_history(
+    thread_id: str,
+    tenant_id: str = Depends(require_tenant),
+    service: RagAgentService = Depends(get_agent_service),
+) -> ThreadHistoryResponse:
+    messages = await service.get_thread_history(tenant_id=tenant_id, thread_id=thread_id)
+    return ThreadHistoryResponse(
+        tenant_id=tenant_id,
+        thread_id=thread_id,
+        total_messages=len(messages),
+        messages=[ThreadMessage(role=str(m["role"]), content=str(m["content"])) for m in messages],
+    )
 
 
 @app.post("/v1/ingestion/trigger")

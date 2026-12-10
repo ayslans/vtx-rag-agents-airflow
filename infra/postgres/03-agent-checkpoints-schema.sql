@@ -1,0 +1,2 @@
+CREATE SCHEMA IF NOT EXISTS agent_memory AUTHORIZATION vtx_app;
+GRANT USAGE, CREATE ON SCHEMA agent_memory TO vtx_app;

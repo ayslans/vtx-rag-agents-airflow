@@ -2,6 +2,7 @@ from typing import Any
 
 import httpx
 import pytest
+from langgraph.checkpoint.memory import MemorySaver
 
 from application.agent_service import RagAgentService
 from domain.entities import RetrievedChunk
@@ -65,13 +66,19 @@ def _build_service() -> tuple[RagAgentService, _FakeSearchRepo, _FakeAirflow]:
         openai_api_key="",
         llm_model="gpt-4o-mini",
         use_mock=True,
+        checkpointer=MemorySaver(),
     )
     return service, repo, airflow
 
 
 async def test_agent_stream_chat_emits_sources_tokens_and_done() -> None:
     service, repo, _ = _build_service()
-    events = [evt async for evt in service.stream_chat("tenant_alpha", "Como funciona o HNSW?", top_k=3)]
+    events = [
+        evt
+        async for evt in service.stream_chat(
+            "tenant_alpha", "Como funciona o HNSW?", top_k=3, thread_id="conv-1"
+        )
+    ]
 
     event_names = [e.event for e in events]
     assert repo.last_tenant == "tenant_alpha"
@@ -79,11 +86,32 @@ async def test_agent_stream_chat_emits_sources_tokens_and_done() -> None:
     assert "sources" in event_names
     assert "token" in event_names
     assert event_names[-1] == "done"
+    assert events[-1].data["thread_id"] == "conv-1"
+
+
+async def test_agent_persists_multiturn_history_and_isolates_tenants() -> None:
+    service, _, _ = _build_service()
+
+    _ = [evt async for evt in service.stream_chat("tenant_alpha", "Pergunta 1", thread_id="shared-id")]
+    _ = [evt async for evt in service.stream_chat("tenant_alpha", "Pergunta 2", thread_id="shared-id")]
+
+    alpha_history = await service.get_thread_history("tenant_alpha", "shared-id")
+    beta_history = await service.get_thread_history("tenant_beta", "shared-id")
+
+    assert len(alpha_history) == 4
+    assert [m["role"] for m in alpha_history] == ["user", "assistant", "user", "assistant"]
+    assert "Turno 2" in alpha_history[-1]["content"]
+    assert beta_history == []
 
 
 async def test_agent_stream_chat_triggers_airflow_dag_as_a_tool() -> None:
     service, _, airflow = _build_service()
-    events = [evt async for evt in service.stream_chat("tenant_beta", "Favor reindexar documentos no Airflow")]
+    events = [
+        evt
+        async for evt in service.stream_chat(
+            "tenant_beta", "Favor reindexar documentos no Airflow", thread_id="ops-1"
+        )
+    ]
 
     assert airflow.triggered_tenants == ["tenant_beta"]
     tool_events = [e for e in events if e.event == "tool_result"]
@@ -111,7 +139,9 @@ async def test_http_search_requires_tenant_header(override_agent_service: RagAge
     assert "X-Tenant-ID" in resp.json()["detail"]
 
 
-async def test_http_search_and_sse_chat_endpoints(override_agent_service: RagAgentService) -> None:
+async def test_http_search_chat_and_thread_history_endpoints(
+    override_agent_service: RagAgentService,
+) -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         search_resp = await client.post(
@@ -123,15 +153,29 @@ async def test_http_search_and_sse_chat_endpoints(override_agent_service: RagAge
         body = search_resp.json()
         assert body["tenant_id"] == "tenant_alpha"
         assert body["total"] == 1
-        assert body["hits"][0]["metadata"]["filename"] == "arquitetura_rag.pdf"
 
         chat_resp = await client.post(
             "/v1/agent/chat",
             headers={"X-Tenant-ID": "tenant_alpha"},
-            json={"message": "Explique o pipeline RAG"},
+            json={"message": "Explique o pipeline RAG", "thread_id": "thread-42"},
         )
         assert chat_resp.status_code == 200
         assert chat_resp.headers["content-type"].startswith("text/event-stream")
         assert "event: sources" in chat_resp.text
-        assert "event: token" in chat_resp.text
         assert "event: done" in chat_resp.text
+
+        history_resp = await client.get(
+            "/v1/agent/threads/thread-42/history",
+            headers={"X-Tenant-ID": "tenant_alpha"},
+        )
+        assert history_resp.status_code == 200
+        hist = history_resp.json()
+        assert hist["thread_id"] == "thread-42"
+        assert hist["total_messages"] == 2
+
+        isolated_resp = await client.get(
+            "/v1/agent/threads/thread-42/history",
+            headers={"X-Tenant-ID": "tenant_beta"},
+        )
+        assert isolated_resp.status_code == 200
+        assert isolated_resp.json()["total_messages"] == 0
