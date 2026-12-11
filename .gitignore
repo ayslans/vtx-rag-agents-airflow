@@ -16,6 +16,9 @@ airflow/airflow.db
 airflow/webserver_config.py
 .docker/
 
+# Claude Code worktrees
+.claude/worktrees/
+
 # IDE & OS
 .vscode/
 .idea/
