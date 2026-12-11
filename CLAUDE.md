@@ -1,0 +1,118 @@
+# CLAUDE.md
+
+Arquitetura de referência RAG multi-tenant: ingestão offline em **Airflow 2.10.4** (MinIO → PyMuPDF → pgvector) e inferência online em **FastAPI + LangGraph** (busca híbrida RRF + agente com memória persistente). Monorepo com dois deployables Python independentes que compartilham apenas o PostgreSQL.
+
+## Stack
+
+| Camada | Tecnologia | Onde |
+|---|---|---|
+| API online | Python 3.11, FastAPI, asyncpg, LangGraph, `AsyncPostgresSaver` (psycopg3), httpx, openai, pydantic-settings | `api/` (`pyproject.toml`) |
+| Pipeline offline | Airflow 2.10.4 (LocalExecutor, TaskFlow), psycopg2, boto3, PyMuPDF, openai | `airflow/` (`requirements.txt` com versões fixas) |
+| Dados | PostgreSQL 16 + pgvector (`vector(1536)`, HNSW cosine, GIN tsvector `portuguese`), RLS | `infra/postgres/*.sql` |
+| Objetos | MinIO compilado do fonte | `infra/minio/Dockerfile` |
+| Orquestração local | Docker Compose, Makefile (POSIX/WSL) | raiz |
+| CI | GitHub Actions: Ruff 0.8.6 + Pytest em Python 3.11 | `.github/workflows/ci.yml` |
+
+## Comandos
+
+Make assume shell POSIX (WSL/Linux/macOS): `.venv/bin`, `sed -i`, `id -u`. No Windows nativo, rode os alvos dentro do WSL.
+
+```bash
+make env build up ps        # .env + imagens + stack completa
+make dags-sync              # reserializa DAGs e falha visível em import errors
+make seed && make dag-ingest TENANT=all MOCK=true
+make venv                   # .venv com ./api[dev] + pymupdf==1.25.3
+make lint                   # ruff check --config api/pyproject.toml api airflow/plugins airflow/dags airflow/tests scripts
+make lint-fix
+make test-api               # cd api && pytest -v
+make test-airflow           # PYTHONPATH=airflow/plugins pytest -v airflow/tests
+make ci                     # lint + test (espelho exato do GitHub Actions)
+make test-e2e               # exige stack no ar; 7 checagens live
+make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=true
+make logs s=api | make db-shell | make reset   # reset apaga volumes
+```
+
+Rode `make ci` antes de considerar qualquer mudança Python concluída. Mudança em DAG exige também `make dags-sync` com zero import errors.
+
+## Arquitetura (API: Clean Architecture / Ports & Adapters)
+
+```
+api/src/
+  domain/          entities.py (dataclasses frozen), ports.py (Protocols). Sem I/O, sem dependência externa.
+  application/     agent_graph.py (StateGraph), agent_service.py (RagAgentService). Depende só de domain.ports.
+  infrastructure/  adapters: postgres_search.py (asyncpg + RLS), embeddings.py, airflow_client.py, config.py (Settings).
+  interfaces/http/ app.py (composition root no lifespan, rotas, SSE), schemas.py (Pydantic v2).
+```
+
+- Regra de dependência: `interfaces → application → domain ← infrastructure`. Nunca importe `infrastructure` ou `fastapi` em `domain`/`application`.
+- Novo adapter: declare o Protocol em `domain/ports.py`, implemente em `infrastructure/`, injete via construtor no `lifespan` de `app.py`. Não instancie adapters dentro de nós do grafo ou de rotas.
+- Rotas obtêm dependências por `Depends(get_agent_service)` / `Depends(require_tenant)`; testes trocam via `app.dependency_overrides`.
+- Imports são absolutos a partir de `src` (`from domain.ports import ...`), configurados por `pythonpath = ["src"]` e `PYTHONPATH=/app/src` no Dockerfile.
+
+**Airflow**: DAGs em `airflow/dags/` são finas; lógica fica em `airflow/plugins/rag_pipeline/` (importado como `rag_pipeline`). Toda regra nova vai para o plugin e ganha teste em `airflow/tests/`. Configuração só via `PipelineConfig.from_env()`.
+
+## Fluxos de dados
+
+1. **Ingestão** (`rag_minio_pgvector_ingestion`, manual/REST): `discover_documents` lista `raw-documents/<tenant_id>/<file>` (`.pdf .txt .md`) → `ingest_document.expand()` (máx. 4 paralelos, retry exponencial) → SHA-256 → skip se `(tenant_id, content_hash)` existe → `chunk_document` (800/120 chars, metadata `filename/page/char_start`) → `BatchEmbedder` (lotes de 64) → `VectorRepository.upsert_document` (DELETE por `source_uri` + INSERT em uma transação) → `summarize_run`.
+2. **Busca** (`POST /v1/search`): `X-Tenant-ID` → embed da query → transação asyncpg: `set_config('app.current_tenant', $1, true)` **antes** de `hybrid_search_chunks()` (SECURITY INVOKER, RRF k=60).
+3. **Agente** (`POST /v1/agent/chat`, SSE): `router → retrieve_context | trigger_reingestion → synthesize`. Eventos: `status`, `sources` (sem `content`), `tool_result`, `token`, `done`. Thread persistida como `<tenant_id>:<thread_id>` no schema `agent_memory`.
+4. **Manutenção** (`rag_agent_memory_pruning`, diário 03:00 UTC): short-circuit se tabelas não existem → garante índice funcional → TTL + compactação `keep_last_n` + blobs órfãos em uma transação → `VACUUM (ANALYZE)` em autocommit só se deletou algo.
+
+## Regras invioláveis (segurança e multi-tenancy)
+
+- Toda query em `documents`/`document_chunks` roda em transação com `set_config('app.current_tenant', <tenant>, true)` primeiro (`is_local=true`). O teste `test_hybrid_search_sets_rls_tenant_before_query` protege essa ordem; não o enfraqueça.
+- A API conecta como `vtx_app` (`NOBYPASSRLS`). Nunca troque `APP_DATABASE_URL` para o usuário admin.
+- O Airflow conecta como `POSTGRES_USER` (superusuário, **ignora RLS**). Por isso todo SQL do pipeline mantém `WHERE tenant_id = %s` explícito além do `set_config`.
+- Todo endpoint novo exige `Depends(require_tenant)` (400 sem header). Todo thread_id passa por `RagAgentService._scope_thread_id`.
+- SQL sempre parametrizado (`$1` asyncpg, `%s` psycopg2). Interpolação f-string só com constantes do módulo (`PRUNING_INDEX_NAME`, `TARGET_TABLES`).
+- Segredos vêm de `.env` (gitignored) / variáveis de ambiente. Nunca commite `.env` nem chave real. Dívida conhecida: senha de `vtx_app` está fixa em `02-rag-schema.sql`, `docker-compose.yml` e no default de `config.py`; não replique o padrão, e ao mexer, mova para variável.
+- Portas publicadas só em `127.0.0.1`. Mantenha assim.
+- Validação de entrada em `interfaces/http/schemas.py` com limites (`min_length`, `max_length`, `ge/le`). Campo novo sempre com limite.
+
+## Modo mock (contrato)
+
+- Sem `OPENAI_API_KEY` ou com prefixo `sk-proj-replace`, API e pipeline usam embeddings determinísticos L2-normalizados via SHA-256 e síntese local. Toda feature nova precisa funcionar em mock: CI e E2E não têm chave.
+- `_mock_vector` existe duplicado em `api/src/infrastructure/embeddings.py` e `airflow/plugins/rag_pipeline/embeddings.py` (deployables separados). Alterar um exige alterar o outro de forma idêntica, senão a busca mock quebra silenciosamente.
+
+## Banco e migrações
+
+- Os SQL em `infra/postgres/` só executam com volume vazio (`docker-entrypoint-initdb.d`). Não há ferramenta de migração. Mudança de schema: edite o SQL idempotente (`IF NOT EXISTS`, `CREATE OR REPLACE`) **e** documente que exige `make reset` ou aplique DDL equivalente manualmente.
+- Dimensão `1536` está fixa em `vector(1536)` e na assinatura de `hybrid_search_chunks`. `EMBEDDING_DIMENSIONS` diferente exige migração.
+- Schema `agent_memory` pertence ao `vtx_app`; tabelas são criadas por `checkpointer.setup()` no startup da API. Não crie DDL dessas tabelas à mão nem toque em `checkpoint_migrations`.
+- `CREATE INDEX CONCURRENTLY` e `VACUUM` exigem autocommit (psycopg2: `conn.autocommit = True`; pool psycopg3 já é `autocommit=True`).
+- A criação do índice de pruning está duplicada em `app.py::_ensure_checkpoint_pruning_index` e `maintenance.py::ensure_pruning_index`. Mantenha as duas definições idênticas.
+
+## Estilo de código
+
+- Ruff: `E,F,I,UP,B`, linha 120, alvo py311. isort com first-party `application, domain, infrastructure, interfaces, rag_pipeline` e `airflow` forçado como third-party (o diretório `airflow/` na raiz confundiria a classificação; não remova).
+- Python 3.11+: `list[str]`, `X | None`, `collections.abc`, `datetime.UTC`.
+- Alto nível, baixa abstração: funções curtas, early return, desestruturação, sem metaprogramação ou camadas "para o futuro".
+- Ternário para atribuição/retorno simples em uma linha (padrão já usado: `self._client = None if mock else AsyncOpenAI(...)`). Nunca aninhe ternários.
+- Entidades e configs imutáveis: `@dataclass(frozen=True)`. Estado do grafo só muda via retorno de dict parcial dos nós.
+- Comentário só para o "porquê". Strings de produto e logs do agente seguem em português sem acento (padrão atual de `agent_graph.py`).
+- I/O na API é sempre async; nada bloqueante em rota ou nó do grafo. O pipeline Airflow é síncrono.
+- Erros externos viram status HTTP explícitos (`httpx.HTTPError → 502`), com `raise ... from exc`.
+
+## Testes
+
+- Unitários com fakes escritos à mão (classes `_Fake*`) e injeção por construtor/`connect_fn`; não use mocks de rede nem banco real em `api/tests` e `airflow/tests`.
+- `asyncio_mode = "auto"`: testes async não precisam de decorator.
+- Toda mudança de comportamento ganha teste na suíte do deployable afetado. Regras de RLS, escopo de thread, ordem de SQL e dry-run têm testes obrigatórios.
+- E2E (`scripts/test_e2e_stack.py`) cobre integração real; rode após mudar SQL, compose, DAG ou contrato HTTP.
+
+## Git e entrega
+
+- Conventional Commits com escopo, como no histórico: `perf(postgres): ...`, `test(e2e): ...`, `docs(release): ...`.
+- CI roda em push/PR para `main`; mantenha `make ci` verde localmente antes de abrir PR.
+- Fixe versões: `airflow/requirements.txt` com `==`; `api/pyproject.toml` com faixas `>=x,<major`.
+- Dívida a corrigir quando tocar: `api/src/vtx_rag_api.egg-info/` está versionado (deveria estar no `.gitignore`); versão da API diverge (`0.2.0` em `app.py`, `0.1.0` no `pyproject.toml`); `infra/minio/Dockerfile` clona o HEAD do MinIO (fixe uma tag para reprodutibilidade).
+
+## Diretrizes de evolução (não implemente sem demanda)
+
+- Ferramenta de migração (Alembic/sqitch) quando o schema começar a mudar com dados a preservar.
+- Autenticação real (JWT/OIDC) derivando o tenant do token em vez de confiar em `X-Tenant-ID`. Hoje o header é confiável apenas atrás de um gateway autenticado.
+- Pacote compartilhado para `_mock_vector`/SQL de índice se a duplicação crescer além desses dois pontos.
+- Logs estruturados (JSON), métricas e tracing (OpenTelemetry) quando houver ambiente além do local.
+- Rate limiting e circuit breaker nas chamadas OpenAI/Airflow quando houver tráfego real.
+- Executor distribuído (Celery/K8s) no Airflow apenas se o volume de ingestão exceder o LocalExecutor.
+- Não introduza microsserviços, Event Sourcing ou CQRS: o desenho atual (dois planos + Postgres único) é intencional.

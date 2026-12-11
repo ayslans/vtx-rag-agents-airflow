@@ -47,3 +47,5 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Header"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["application", "domain", "infrastructure", "interfaces", "rag_pipeline"]
+# the repo's airflow/ dir makes Ruff misclassify the airflow package as first-party
+known-third-party = ["airflow"]
