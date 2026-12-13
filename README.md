@@ -196,7 +196,7 @@ Nesta ordem, com a stack no ar para o passo 3:
 
 1. **`.env`:** acrescente `VTX_DBT_PASSWORD`, `VTX_BI_PASSWORD`, `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` e `PGADMIN_PORT` (ou apague o `.env` e rode `make env`, que gera as senhas). Renomeie `ENRICHMENT_MODEL`/`ENRICHMENT_MAX_CHARS` para `CURATION_MODEL`/`CURATION_MAX_CHARS` (não há fallback para os nomes antigos).
 2. **`make build`:** a imagem do Airflow passa a ter o Cosmos e o venv do dbt.
-3. **`make db-migrate`:** aplica `infra/postgres/migrations/*.sql` (idempotente): move `documents.metadata->'enrichment'` para `'curation'`, cria as tabelas de eventos com backfill e cria o schema `analytics` com os roles `vtx_dbt`/`vtx_bi`. Rodar de novo também reaplica as senhas do `.env`.
+3. **`make db-migrate`:** aplica `infra/postgres/migrations/*.sql` (idempotente): move `documents.metadata->'enrichment'` para `'curation'`, cria as tabelas de eventos com backfill e cria o schema `analytics` com os roles `vtx_dbt`/`vtx_bi`. Rodar de novo também reaplica as senhas do `.env`: os containers do Airflow mantêm o `VTX_DBT_PASSWORD` antigo até `make up` recriá-los, e os usuários do pgAdmin informam a nova senha do BI.
 4. **`make up`:** recria os serviços com o novo ambiente e sobe o pgAdmin.
 5. **`make dags-sync`:** registra `rag_document_ingestion`, `rag_document_curation`, `rag_agent_memory_pruning` e `rag_tenant_metrics` sem import errors.
 

@@ -11,11 +11,11 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
-    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?AIRFLOW_JWT_SECRET ausente; rode make env}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?AIRFLOW_JWT_SECRET ausente; acrescente ao .env (README, passo de upgrade) ou apague o .env e rode make env}
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__API__EXPOSE_CONFIG: "false"
     RAG_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-    VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; rode make env}
+    VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; acrescente ao .env (README, passo de upgrade) ou apague o .env e rode make env}
     RAG_DB_HOST: postgres
     RAG_DB_PORT: "5432"
     RAG_DB_NAME: ${POSTGRES_DB}
@@ -38,8 +38,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-      VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; rode make env}
-      VTX_BI_PASSWORD: ${VTX_BI_PASSWORD:?VTX_BI_PASSWORD ausente; rode make env}
+      VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; acrescente ao .env (README, passo de upgrade) ou apague o .env e rode make env}
+      VTX_BI_PASSWORD: ${VTX_BI_PASSWORD:?VTX_BI_PASSWORD ausente; acrescente ao .env (README, passo de upgrade) ou apague o .env e rode make env}
     command: ["postgres", "-c", "maintenance_work_mem=256MB"]
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5632}:5432"
@@ -207,7 +207,7 @@ services:
     restart: unless-stopped
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@vtx.local}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?PGADMIN_DEFAULT_PASSWORD ausente; rode make env}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?PGADMIN_DEFAULT_PASSWORD ausente; acrescente ao .env (README, passo de upgrade) ou apague o .env e rode make env}
       PGADMIN_CONFIG_SERVER_MODE: "True"
       # pgAdmin rejeita o dominio reservado .local do e-mail padrao sem esta excecao
       PGADMIN_CONFIG_ALLOW_SPECIAL_EMAIL_DOMAINS: "['local']"

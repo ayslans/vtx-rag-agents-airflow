@@ -101,7 +101,7 @@ test-airflow: ## Executa a suíte Pytest do pipeline Airflow (ingestão e prunin
 
 test: test-api test-airflow ## Executa todas as suítes de testes unitários
 
-test-e2e: ## Valida a stack Docker completa (MinIO, Airflow, RLS, SSE, restart e pruning)
+test-e2e: ## Valida a stack no ar com 9 checagens (health, seed, dedup, RLS, SSE, restart, pruning, curadoria, metricas por tenant); exige OPENAI_API_KEY real
 	$(PYTHON) scripts/test_e2e_stack.py
 
 ci: lint test ## Simula o pipeline completo do GitHub Actions localmente
