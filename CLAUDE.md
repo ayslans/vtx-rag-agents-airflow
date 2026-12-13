@@ -51,6 +51,20 @@ api/src/
 
 **Airflow**: DAGs em `airflow/dags/` são finas; lógica fica em `airflow/plugins/rag_pipeline/` (importado como `rag_pipeline`). Toda regra nova vai para o plugin e ganha teste em `airflow/tests/`. Configuração só via `PipelineConfig.from_env()`.
 
+## Contrato HTTP (`api/src/interfaces/http/app.py`)
+
+| Rota | Tenant | Resposta |
+|---|---|---|
+| `GET /health` | não | `status`, `mock_mode`, `checkpointer` (faz `SELECT 1`) |
+| `POST /v1/search` | sim | `SearchResponse` (hits com `rrf_score`) |
+| `POST /v1/agent/chat` | sim | SSE `text/event-stream` |
+| `GET /v1/agent/threads/{thread_id}/history` | sim | `ThreadHistoryResponse` |
+| `POST /v1/ingestion/trigger` | sim | payload do Airflow REST; `httpx.HTTPError → 502` |
+
+- Versione rotas novas sob `/v1`; mudança incompatível de schema exige `/v2`, nunca quebre `/v1` em silêncio.
+- `POST /v1/ingestion/trigger` cria um DAG run por chamada (não idempotente na API); a idempotência real está na ingestão (skip por `content_hash`). Não remova esse skip.
+- Exceção conhecida: essa rota lê `request.app.state.airflow` direto em vez de `Depends`. Ao tocar nela, extraia um `get_airflow_client` para permitir override em teste.
+
 ## Fluxos de dados
 
 1. **Ingestão** (`rag_minio_pgvector_ingestion`, manual/REST): `discover_documents` lista `raw-documents/<tenant_id>/<file>` (`.pdf .txt .md`) → `ingest_document.expand()` (máx. 4 paralelos, retry exponencial) → SHA-256 → skip se `(tenant_id, content_hash)` existe → `chunk_document` (800/120 chars, metadata `filename/page/char_start`) → `BatchEmbedder` (lotes de 64) → `VectorRepository.upsert_document` (DELETE por `source_uri` + INSERT em uma transação) → `summarize_run`.
