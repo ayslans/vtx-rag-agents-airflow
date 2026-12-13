@@ -1,0 +1,43 @@
+jenkins:
+  systemMessage: "VTX RAG CI local. Configuracao em infra/jenkins/casc.yaml; pipeline em Jenkinsfile."
+  numExecutors: 2
+  mode: NORMAL
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+  crumbIssuer: "standard"
+
+unclassified:
+  location:
+    url: "http://127.0.0.1:${JENKINS_PORT:-8090}/"
+
+jobs:
+  - script: >
+      pipelineJob('vtx-rag-ci') {
+        description('Lint, testes, dbt parse e build das imagens. Definido em infra/jenkins/casc.yaml.')
+        properties {
+          pipelineTriggers {
+            triggers {
+              pollSCM { scmpoll_spec('H/5 * * * *') }
+            }
+          }
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote { url('${JENKINS_REPO_URL:-https://github.com/ayslans/vtx-rag-agents-airflow.git}') }
+                branch('*/${JENKINS_BRANCH:-main}')
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }

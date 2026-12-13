@@ -220,7 +220,30 @@ services:
       postgres:
         condition: service_healthy
 
+  # CI local opcional: so sobe com `make jenkins-up` (profile ci). O socket do Docker da ao
+  # Jenkins acesso equivalente a root no host; use apenas em ambiente local.
+  jenkins:
+    build: ./infra/jenkins
+    image: vtx-jenkins:2.580.3
+    container_name: vtx_jenkins
+    profiles: ["ci"]
+    restart: unless-stopped
+    environment:
+      # Sem :? aqui: o profile ci e opcional; o entrypoint da imagem falha se a senha faltar.
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-}
+      JENKINS_PORT: ${JENKINS_PORT:-8090}
+      JENKINS_REPO_URL: ${JENKINS_REPO_URL:-https://github.com/ayslans/vtx-rag-agents-airflow.git}
+      JENKINS_BRANCH: ${JENKINS_BRANCH:-main}
+    group_add:
+      - "${DOCKER_GID:-999}"
+    ports:
+      - "127.0.0.1:${JENKINS_PORT:-8090}:8080"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+
 volumes:
   pg_data:
   minio_data:
   pgadmin_data:
+  jenkins_home:

@@ -25,6 +25,7 @@ airflow/webserver_config.py
 .DS_Store
 
 # dbt
+.dbt-venv/
 airflow/dbt/rag_metrics/target/
 airflow/dbt/rag_metrics/logs/
 airflow/dbt/rag_metrics/dbt_packages/
