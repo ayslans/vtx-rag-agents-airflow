@@ -2,9 +2,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from airflow.decorators import dag, task
-from airflow.models.param import Param
-from airflow.operators.python import get_current_context
+from airflow.sdk import Param, dag, get_current_context, task
 
 from rag_pipeline.config import PipelineConfig
 from rag_pipeline.maintenance import CheckpointPruner
