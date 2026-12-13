@@ -1,6 +1,7 @@
 # vtx-rag-agents-airflow
 
-[![CI](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml)
+[![CI main](https://img.shields.io/github/actions/workflow/status/ayslans/vtx-rag-agents-airflow/ci.yml?branch=main&event=push&label=CI%20main&logo=githubactions&logoColor=white)](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml?query=branch%3Amain)
+[![PR checks](https://img.shields.io/github/actions/workflow/status/ayslans/vtx-rag-agents-airflow/ci.yml?event=pull_request&label=PR%20checks&logo=github&logoColor=white)](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml?query=event%3Apull_request)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 
 **API e agente**
