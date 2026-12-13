@@ -16,10 +16,14 @@ x-airflow-common: &airflow-common
     AIRFLOW__API__EXPOSE_CONFIG: "false"
     RAG_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; rode make env}
+    RAG_DB_HOST: postgres
+    RAG_DB_PORT: "5432"
+    RAG_DB_NAME: ${POSTGRES_DB}
     MINIO_ENDPOINT: http://minio:9000
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/plugins:/opt/airflow/plugins
+    - ./airflow/dbt:/opt/airflow/dbt
     - ./airflow/logs:/opt/airflow/logs
   depends_on:
     postgres:

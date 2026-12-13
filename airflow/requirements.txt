@@ -4,3 +4,4 @@ pymupdf==1.25.3
 openai==3.65.0
 psycopg2-binary==2.9.13
 pgvector==0.5.1
+astronomer-cosmos==1.16.0

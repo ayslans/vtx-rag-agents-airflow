@@ -169,6 +169,8 @@ make dag-ingest # Unpauses and triggers rag_document_ingestion (default: TENANT=
 
 > Re-run `make dag-ingest` to observe SHA-256 deduplication (`indexed: 0, skipped: 2` in `summarize_run`).
 
+> **Tenant metrics:** `rag_tenant_metrics` runs the dbt project `airflow/dbt/rag_metrics` with `astronomer-cosmos==1.16.0` (`DbtDag`, `ExecutionMode.LOCAL`) daily at 04:00 UTC and after every `rag_indexed_documents` or `rag_curated_documents` event, rebuilding `analytics.*`. dbt (`dbt-core==1.12.8`, `dbt-postgres==1.11.0`) lives in an isolated venv at `/opt/dbt-venv` so it never competes with Airflow's constraints. The DAG starts paused: `docker compose exec airflow-scheduler airflow dags unpause rag_tenant_metrics`.
+
 ### 3. Verify Everything Automatically (E2E)
 ```bash
 make venv       # Creates .venv and installs dev dependencies

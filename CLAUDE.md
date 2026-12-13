@@ -7,7 +7,7 @@ Arquitetura de referência RAG multi-tenant: ingestão offline em **Airflow 3.4.
 | Camada | Tecnologia | Onde |
 |---|---|---|
 | API online | Python 3.11, FastAPI, asyncpg, LangGraph, `AsyncPostgresSaver` (psycopg3), httpx, openai, pydantic-settings | `api/` (`pyproject.toml`) |
-| Pipeline offline | Airflow 3.4.1 (LocalExecutor, TaskFlow; serviços `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor`, `airflow-triggerer`; auth `FabAuthManager`), psycopg2, boto3, PyMuPDF, openai | `airflow/` (`requirements.txt` com versões fixas) |
+| Pipeline offline | Airflow 3.4.1 (LocalExecutor, TaskFlow; serviços `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor`, `airflow-triggerer`; auth `FabAuthManager`), psycopg2, boto3, PyMuPDF, openai, astronomer-cosmos 1.16.0 (estável); dbt-core 1.12.8 + dbt-postgres 1.11.0 no venv isolado `/opt/dbt-venv` | `airflow/` (`requirements.txt` com versões fixas; dbt no `Dockerfile`) |
 | Dados | PostgreSQL 16 + pgvector (`vector(1536)`, HNSW cosine, GIN tsvector `portuguese`), RLS | `infra/postgres/*.sql` |
 | Objetos | MinIO compilado do fonte | `infra/minio/Dockerfile` |
 | Orquestração local | Docker Compose, Makefile (POSIX/WSL) | raiz |
@@ -49,7 +49,7 @@ api/src/
 - Rotas obtêm dependências por `Depends(get_agent_service)` / `Depends(require_tenant)`; testes trocam via `app.dependency_overrides`.
 - Imports são absolutos a partir de `src` (`from domain.ports import ...`), configurados por `pythonpath = ["src"]` e `PYTHONPATH=/app/src` no Dockerfile.
 
-**Airflow**: DAGs em `airflow/dags/` são finas; lógica fica em `airflow/plugins/rag_pipeline/` (importado como `rag_pipeline`). Toda regra nova vai para o plugin e ganha teste em `airflow/tests/`. Configuração só via `PipelineConfig.from_env()`. DAGs importam só de `airflow.sdk` (nunca `airflow.models`/`airflow.decorators`). A API dispara DAGs por `POST /auth/token` + `POST /api/v2/dags/{id}/dagRuns` (JWT Bearer, `logical_date: null`); health em `/api/v2/monitor/health`.
+**Airflow**: DAGs em `airflow/dags/` são finas; lógica fica em `airflow/plugins/rag_pipeline/` (importado como `rag_pipeline`). Toda regra nova vai para o plugin e ganha teste em `airflow/tests/`. Configuração só via `PipelineConfig.from_env()`. DAGs importam só de `airflow.sdk` (nunca `airflow.models`/`airflow.decorators`); timetables também vêm de `airflow.sdk` no 3.4.1. Exceção: `rag_tenant_metrics_dag.py` importa `cosmos` (`DbtDag`, `ExecutionMode.LOCAL`, `dbt_executable_path="/opt/dbt-venv/bin/dbt"`); dbt nunca entra no ambiente do Airflow, e a DAG de métricas não é referenciada pelas de ingestão/curadoria (teste estrutural protege). A API dispara DAGs por `POST /auth/token` + `POST /api/v2/dags/{id}/dagRuns` (JWT Bearer, `logical_date: null`); health em `/api/v2/monitor/health`.
 
 ## Contrato HTTP (`api/src/interfaces/http/app.py`)
 

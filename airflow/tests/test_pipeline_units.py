@@ -244,3 +244,19 @@ def _outlet_names(dag_file: str, task_name: str) -> list[str]:
 @pytest.mark.parametrize("task_name", ["publish", "publish_reviewed"])
 def test_publish_tasks_emit_curated_documents_asset(task_name: str) -> None:
     assert "CURATED_DOCUMENTS" in _outlet_names("rag_document_curation_dag.py", task_name)
+
+
+def test_tenant_metrics_dag_runs_dbt_locally_from_isolated_venv() -> None:
+    tree = ast.parse((DAGS_DIR / "rag_tenant_metrics_dag.py").read_text(encoding="utf-8"))
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    attrs = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    kwargs = {kw.arg: kw.value for n in ast.walk(tree) if isinstance(n, ast.Call) for kw in n.keywords}
+
+    assert "ExecutionMode.LOCAL" in attrs
+    assert kwargs["dbt_executable_path"].value == "/opt/dbt-venv/bin/dbt"
+    assert kwargs["max_active_runs"].value == 1
+    assert kwargs["catchup"].value is False
+    assert {"INDEXED_DOCUMENTS_ASSET", "CURATED_DOCUMENTS_ASSET"} <= names
+    # Falha das metricas nao pode afetar ingestao/curadoria: nenhuma dependencia reversa.
+    for dag_file in ("rag_document_ingestion_dag.py", "rag_document_curation_dag.py"):
+        assert "rag_tenant_metrics" not in (DAGS_DIR / dag_file).read_text(encoding="utf-8")
