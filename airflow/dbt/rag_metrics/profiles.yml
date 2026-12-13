@@ -1,0 +1,12 @@
+rag_metrics:
+  target: airflow
+  outputs:
+    airflow:
+      type: postgres
+      host: "{{ env_var('RAG_DB_HOST', 'postgres') }}"
+      port: "{{ env_var('RAG_DB_PORT', '5432') | as_number }}"
+      user: vtx_dbt
+      password: "{{ env_var('VTX_DBT_PASSWORD') }}"
+      dbname: "{{ env_var('RAG_DB_NAME') }}"
+      schema: analytics
+      threads: 2

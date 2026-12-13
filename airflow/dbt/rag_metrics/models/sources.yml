@@ -1,0 +1,11 @@
+version: 2
+
+sources:
+  - name: rag
+    schema: public
+    description: Tabelas do pipeline RAG (somente leitura via vtx_dbt).
+    tables:
+      - name: documents
+      - name: document_chunks
+      - name: ingestion_events
+      - name: curation_decisions

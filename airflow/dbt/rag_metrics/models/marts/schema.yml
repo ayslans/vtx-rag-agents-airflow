@@ -1,0 +1,67 @@
+version: 2
+
+models:
+  - name: stg_ingestion_events
+    columns:
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [indexed, skipped, empty]
+
+  - name: stg_curation_decisions
+    columns:
+      - name: route
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [automatic, human_review, not_curated]
+      - name: decision
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [published, discarded, skipped_no_text]
+      - name: decision_source
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [policy, operator, timeout, unknown]
+
+  - name: tenant_document_metrics_daily
+    description: Metricas diarias de ingestao por tenant (dia em UTC). duplicates_skipped conta linhas skipped (tentativas de reprocesso).
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [tenant_id, metric_date]
+    columns:
+      - name: tenant_id
+        data_tests: [not_null]
+      - name: metric_date
+        data_tests: [not_null]
+
+  - name: tenant_curation_metrics_daily
+    description: Metricas diarias de curadoria por tenant (dia UTC de decided_at). documents_curated exclui route not_curated.
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [tenant_id, metric_date]
+    columns:
+      - name: tenant_id
+        data_tests: [not_null]
+      - name: metric_date
+        data_tests: [not_null]
+
+  - name: tenant_review_metrics_daily
+    description: >
+      Metricas diarias de revisao humana por tenant (dia UTC da solicitacao).
+      reviews_expired = descartes com decision_source timeout; reviews_discarded_by_operator = descartes com operator;
+      decision_source unknown (backfill) nao conta em nenhum dos dois.
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination_of_columns: [tenant_id, metric_date]
+    columns:
+      - name: tenant_id
+        data_tests: [not_null]
+      - name: metric_date
+        data_tests: [not_null]

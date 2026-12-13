@@ -23,3 +23,9 @@ airflow/webserver_config.py
 .vscode/
 .idea/
 .DS_Store
+
+# dbt
+airflow/dbt/rag_metrics/target/
+airflow/dbt/rag_metrics/logs/
+airflow/dbt/rag_metrics/dbt_packages/
+airflow/dbt/rag_metrics/.user.yml

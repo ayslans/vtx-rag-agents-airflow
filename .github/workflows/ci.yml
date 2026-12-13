@@ -38,3 +38,18 @@ jobs:
         env:
           PYTHONPATH: airflow/plugins
         run: pytest -v airflow/tests
+
+  dbt-parse:
+    name: dbt Parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install dbt-core==1.12.8 dbt-postgres==1.11.0
+      - name: dbt parse
+        env:
+          RAG_DB_NAME: rag
+          VTX_DBT_PASSWORD: ci-placeholder
+        run: dbt parse --project-dir airflow/dbt/rag_metrics --profiles-dir airflow/dbt/rag_metrics

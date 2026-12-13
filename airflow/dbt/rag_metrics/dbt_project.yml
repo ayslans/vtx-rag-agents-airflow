@@ -1,0 +1,19 @@
+name: rag_metrics
+version: "1.0.0"
+config-version: 2
+profile: rag_metrics
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: target
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  rag_metrics:
+    staging:
+      +materialized: view
+      +schema: analytics
+    marts:
+      +materialized: table
+      +schema: analytics
