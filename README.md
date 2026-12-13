@@ -15,7 +15,7 @@
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4.1-017CEE?logo=apacheairflow&logoColor=white)
 ![Astronomer Cosmos](https://img.shields.io/badge/Astronomer%20Cosmos-1.16.0-6B4FBB)
 ![dbt](https://img.shields.io/badge/dbt--core-1.12.8-FF694B?logo=dbt&logoColor=white)
-![PyMuPDF](https://img.shields.io/badge/PyMuPDF-1.25.3-00A3E0)
+![PyMuPDF](https://img.shields.io/badge/PyMuPDF-2.2-00A3E0)
 
 **Data & storage**
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL%2016-pgvector%20%2B%20RLS-4169E1?logo=postgresql&logoColor=white)
