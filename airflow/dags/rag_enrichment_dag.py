@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -7,6 +8,9 @@ from airflow.sdk import Asset, dag, get_current_context, task
 
 from rag_pipeline.config import INDEXED_DOCUMENTS_ASSET, PipelineConfig
 from rag_pipeline.enrichment import (
+    REVIEW_FALLBACK,
+    SUMMARY_FALLBACK,
+    TOPICS_FALLBACK,
     EnrichmentAgents,
     build_review_request,
     documents_from_conf,
@@ -14,6 +18,7 @@ from rag_pipeline.enrichment import (
     is_publish_decision,
     merge_enrichment,
     partition_by_review,
+    run_agent,
 )
 from rag_pipeline.repository import VectorRepository
 
@@ -24,6 +29,15 @@ INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
 
 def _agents(cfg: PipelineConfig, doc: dict[str, Any]) -> EnrichmentAgents:
     return EnrichmentAgents(cfg.openai_api_key, cfg.enrichment_model, cfg.enrichment_max_chars, mock=doc["mock"])
+
+
+def _run(doc: dict[str, Any], agent: str, call: Callable[[], Any], fallback: dict[str, Any]) -> dict[str, Any]:
+    ti = get_current_context()["ti"]
+    out = run_agent(call, fallback, final_attempt=ti.try_number > ti.max_tries)
+    if "error" in out:
+        logger.warning("agente %s falhou para %s do tenant %s, enviado a revisao humana: %s",
+                       agent, doc["doc_id"], doc["tenant_id"], out["error"])
+    return out
 
 
 def _save(item: dict[str, Any]) -> None:
@@ -71,7 +85,8 @@ def rag_document_enrichment():
         return {**doc, "text": text}
 
     # Reduces abaixo: indices que falharam chegam ausentes (verificado no 3.4.1); sem sucesso vira upstream_failed.
-    # merge fica com all_success de proposito: o zip desalinharia documentos se um indice faltasse.
+    # merge fica com all_success de proposito: um indice falho em summarize/classify/review derruba o merge
+    # inteiro, por isso os agentes nunca falham na ultima tentativa (run_agent manda o documento ao HITL).
     @task(trigger_rule="all_done_min_one_success")
     def keep_with_text(loaded: list[dict[str, Any]]) -> list[dict[str, Any]]:
         present = []
@@ -84,15 +99,18 @@ def rag_document_enrichment():
 
     @task(max_active_tis_per_dag=4)
     def summarize(doc: dict[str, Any]) -> dict[str, Any]:
-        return _agents(PipelineConfig.from_env(), doc).summarize(doc["text"]).model_dump()
+        agents = _agents(PipelineConfig.from_env(), doc)
+        return _run(doc, "summarize", lambda: agents.summarize(doc["text"]), SUMMARY_FALLBACK)
 
     @task(max_active_tis_per_dag=4)
     def classify(doc: dict[str, Any]) -> dict[str, Any]:
-        return _agents(PipelineConfig.from_env(), doc).classify(doc["text"]).model_dump()
+        agents = _agents(PipelineConfig.from_env(), doc)
+        return _run(doc, "classify", lambda: agents.classify(doc["text"]), TOPICS_FALLBACK)
 
     @task(max_active_tis_per_dag=4)
     def review(doc: dict[str, Any]) -> dict[str, Any]:
-        return _agents(PipelineConfig.from_env(), doc).review(doc["text"]).model_dump()
+        agents = _agents(PipelineConfig.from_env(), doc)
+        return _run(doc, "review", lambda: agents.review(doc["text"]), REVIEW_FALLBACK)
 
     @task
     def merge(parts: tuple) -> dict[str, Any]:

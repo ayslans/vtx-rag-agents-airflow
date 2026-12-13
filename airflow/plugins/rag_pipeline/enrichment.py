@@ -1,5 +1,6 @@
 import re
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 from openai import OpenAI
@@ -103,20 +104,37 @@ class EnrichmentAgents:
         return parsed
 
 
+SUMMARY_FALLBACK = {"summary": ""}
+TOPICS_FALLBACK = {"topics": []}
+REVIEW_FALLBACK = {"contains_pii": False, "confidence": 0.0, "notes": ""}
+
+
+def run_agent(call: Callable[[], BaseModel], fallback: dict, final_attempt: bool) -> dict:
+    # Ate a ultima tentativa o erro sobe (retry do Airflow); depois vira fallback marcado,
+    # porque uma task mapeada falha derruba o merge inteiro e perde o lote de todos os tenants.
+    try:
+        return call().model_dump()
+    except Exception as exc:
+        if not final_attempt:
+            raise
+        return {**fallback, "error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
 def needs_human_review(review: dict) -> bool:
     return bool(review["contains_pii"]) or review["confidence"] < MIN_CONFIDENCE
 
 
 def merge_enrichment(doc: dict, summary: dict, topics: dict, review: dict, model_label: str) -> dict:
+    errors = [f"falha do agente: {p['error']}" for p in (summary, topics, review) if p.get("error")]
     normalized = {
         "contains_pii": bool(review["contains_pii"]),
         "confidence": min(1.0, max(0.0, float(review["confidence"]))),
-        "notes": review.get("notes", ""),
+        "notes": "; ".join(n for n in [review.get("notes", ""), *errors] if n),
     }
     return {
         "tenant_id": doc["tenant_id"],
         "doc_id": doc["doc_id"],
-        "needs_review": needs_human_review(normalized),
+        "needs_review": needs_human_review(normalized) or bool(errors),
         "enrichment": {
             "summary": summary["summary"][:SUMMARY_MAX_CHARS],
             "topics": topics["topics"][:MAX_TOPICS],

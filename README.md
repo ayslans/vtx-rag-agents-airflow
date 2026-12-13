@@ -85,7 +85,7 @@ flowchart LR
 * **Asset-driven:** each ingestion run emits the Asset `rag_indexed_documents`; the DAG `rag_document_enrichment` (unpaused on creation) runs on it.
 * **Flow:** `collect_documents` → `load_text` → `keep_with_text` → `summarize` / `classify` / `review` (mapped per document, in parallel) → merge → documents with no PII and confidence >= 0.6 are published directly; the rest go to `human_review` (`HITLOperator`, options `Publicar` / `Descartar`, default `Descartar`, 24h timeout) → `publish_reviewed`.
 * **Result:** stored in `documents.metadata->'enrichment'`. Mock mode (no `OPENAI_API_KEY`) uses deterministic rules, so it runs offline.
-* **Partial failures:** reduce steps (`summarize_run`, `keep_with_text`, `auto_items`, `review_items`) use `all_done_min_one_success`, so one failed document no longer drops the batch; if nothing succeeds they end `upstream_failed`.
+* **Partial failures:** reduce steps (`summarize_run`, `keep_with_text`, `auto_items`, `review_items`) use `all_done_min_one_success`, so a document that fails ingestion or text loading no longer drops the batch; if nothing succeeds they end `upstream_failed`. Agent tasks (`summarize`, `classify`, `review`) retry normally, and on the last attempt a failure becomes a marked fallback that sends the document to human review (default `Descartar`) instead of failing the zipped `merge` for every tenant.
 * **Manual backfill:** a run without an Asset event reads the same payload from `conf` (use it to re-enrich documents after a failure):
   ```bash
   docker compose exec airflow-scheduler airflow dags trigger rag_document_enrichment \

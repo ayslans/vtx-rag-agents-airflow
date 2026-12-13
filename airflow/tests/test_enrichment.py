@@ -3,6 +3,9 @@ from types import SimpleNamespace
 import pytest
 
 from rag_pipeline.enrichment import (
+    REVIEW_FALLBACK,
+    SUMMARY_FALLBACK,
+    TOPICS_FALLBACK,
     DocumentSummary,
     DocumentTopics,
     EnrichmentAgents,
@@ -15,6 +18,7 @@ from rag_pipeline.enrichment import (
     merge_enrichment,
     needs_human_review,
     partition_by_review,
+    run_agent,
 )
 
 
@@ -93,6 +97,37 @@ def test_merge_normalizes_llm_output():
     assert out["enrichment"]["topics"] == list("abcde")
     assert out["enrichment"]["review"]["confidence"] == 1.0
     assert out["needs_review"] is False and out["tenant_id"] == "t" and out["doc_id"] == "d"
+
+
+def _boom():
+    raise RuntimeError("rate limit")
+
+
+def test_run_agent_returns_dump_on_success():
+    assert run_agent(lambda: DocumentTopics(topics=["a"]), TOPICS_FALLBACK, final_attempt=True) == {"topics": ["a"]}
+
+
+def test_run_agent_reraises_before_last_attempt():
+    with pytest.raises(RuntimeError):
+        run_agent(_boom, SUMMARY_FALLBACK, final_attempt=False)
+
+
+def test_run_agent_falls_back_on_last_attempt():
+    out = run_agent(_boom, REVIEW_FALLBACK, final_attempt=True)
+    assert out["confidence"] == 0.0 and out["contains_pii"] is False
+    assert out["error"] == "RuntimeError: rate limit"
+
+
+def test_merge_sends_failed_agent_to_human_review():
+    out = merge_enrichment(
+        {"tenant_id": "t", "doc_id": "d"},
+        {**SUMMARY_FALLBACK, "error": "RuntimeError: rate limit"},
+        {"topics": ["a"]},
+        {"contains_pii": False, "confidence": 0.95, "notes": "ok"},
+        "gpt-x",
+    )
+    assert out["needs_review"] is True
+    assert "falha do agente: RuntimeError: rate limit" in out["enrichment"]["review"]["notes"]
 
 
 def test_build_indexed_event_keeps_only_indexed():
