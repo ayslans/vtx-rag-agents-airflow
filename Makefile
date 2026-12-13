@@ -14,7 +14,7 @@ RETENTION ?= 30
 KEEP_LAST ?= 10
 DRY_RUN   ?= true
 
-.PHONY: help env venv build up down restart ps logs reset db-shell \
+.PHONY: help env venv build up down restart ps logs reset db-shell db-migrate \
 	    seed dags-sync dag-ingest dag-prune \
 	    lint lint-fix test-api test-airflow test test-e2e ci
 
@@ -60,6 +60,9 @@ reset: ## Remove containers e volumes de dados (zera banco e MinIO)
 
 db-shell: ## Abre o console psql dentro do container do PostgreSQL
 	docker compose exec postgres psql -U $${POSTGRES_USER} -d $${POSTGRES_DB}
+
+db-migrate: ## Aplica as migrações idempotentes de infra/postgres/migrations (stack no ar)
+	docker compose exec -T -e VTX_DBT_PASSWORD -e VTX_BI_PASSWORD postgres sh /docker-entrypoint-initdb.d/04-apply-migrations.sh
 
 seed: ## Envia os documentos de amostra (PDF + Markdown) ao bucket MinIO
 	docker compose exec -T airflow-scheduler python - < scripts/seed_minio_samples.py
