@@ -57,13 +57,13 @@ def rag_document_ingestion():
         repo = VectorRepository(cfg.rag_db_url)
         run_id = get_current_context()["run_id"]
 
+        raw_bytes = storage.download_bytes(doc["key"])
+        content_hash = compute_sha256(raw_bytes)
+
         def record(status: str, document_id: str | None, chunk_count: int) -> None:
             repo.record_ingestion_event(
                 run_id, doc["tenant_id"], doc["source_uri"], content_hash, status, document_id, chunk_count
             )
-
-        raw_bytes = storage.download_bytes(doc["key"])
-        content_hash = compute_sha256(raw_bytes)
 
         if repo.hash_exists(doc["tenant_id"], content_hash):
             logger.info("Skipping duplicate: %s (sha256=%s)", doc["source_uri"], content_hash[:12])
@@ -110,7 +110,11 @@ def rag_document_ingestion():
         logger.info(
             "Indexed %s -> doc_id=%s (%d chunks)", doc["source_uri"], doc_id, len(chunks)
         )
-        record("indexed", doc_id, len(chunks))
+        # Documento ja commitado: telemetria nao pode refazer a task (o retry viraria skipped e perderia o asset).
+        try:
+            record("indexed", doc_id, len(chunks))
+        except Exception:
+            logger.exception("evento de ingestao nao gravado para %s", doc["source_uri"])
         return {
             "tenant_id": doc["tenant_id"],
             "key": doc["key"],

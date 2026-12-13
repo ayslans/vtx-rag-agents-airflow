@@ -13,7 +13,9 @@ from rag_pipeline.curation import (
     build_decision,
     build_indexed_event,
     build_not_curated_decision,
+    build_published_decision,
     build_review_request,
+    build_reviewed_decision,
     documents_from_conf,
     flatten_asset_extras,
     hitl_decision_source,
@@ -244,3 +246,34 @@ def test_build_not_curated_decision() -> None:
 )
 def test_hitl_decision_source(output: dict | None, expected: str) -> None:
     assert hitl_decision_source(output) == expected
+
+
+_ITEM = {
+    "tenant_id": "t1",
+    "doc_id": "d1",
+    "curation": {"review": {"contains_pii": False, "confidence": 0.9, "notes": ""}, "model": "m"},
+    "review_requested_at": "2026-01-01T00:00:00+00:00",
+}
+_NOW = "2026-01-02T00:00:00+00:00"
+_HUMAN = {"chosen_options": ["Publicar"], "responded_by_user": {"id": "1", "name": "ana"}}
+_TIMEOUT = {"chosen_options": ["Descartar"], "responded_by_user": None}
+
+
+def test_published_decision_skipped_when_not_saved() -> None:
+    assert build_published_decision(_ITEM, "r", False, _NOW) is None
+    assert build_published_decision(_ITEM, "r", True, _NOW)["decision"] == "published"
+
+
+def test_reviewed_decision_not_saved_publish_records_nothing() -> None:
+    assert build_reviewed_decision(_ITEM, "r", False, _HUMAN, _NOW) is None
+
+
+def test_reviewed_decision_published_is_operator() -> None:
+    got = build_reviewed_decision(_ITEM, "r", True, _HUMAN, _NOW)
+    assert (got["decision"], got["decision_source"], got["route"]) == ("published", "operator", "human_review")
+    assert got["review_requested_at"] == _ITEM["review_requested_at"]
+
+
+def test_reviewed_decision_discarded_timeout() -> None:
+    got = build_reviewed_decision(_ITEM, "r", False, _TIMEOUT, _NOW)
+    assert (got["decision"], got["decision_source"]) == ("discarded", "timeout")

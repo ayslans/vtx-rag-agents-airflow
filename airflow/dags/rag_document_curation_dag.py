@@ -12,12 +12,12 @@ from rag_pipeline.curation import (
     SUMMARY_FALLBACK,
     TOPICS_FALLBACK,
     CurationAgents,
-    build_decision,
     build_not_curated_decision,
+    build_published_decision,
     build_review_request,
+    build_reviewed_decision,
     documents_from_conf,
     flatten_asset_extras,
-    hitl_decision_source,
     is_publish_decision,
     merge_curation,
     partition_by_review,
@@ -48,17 +48,21 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _record(decision: dict[str, Any]) -> None:
+def _record(decision: dict[str, Any] | None) -> None:
+    if decision is None:
+        logger.warning("decisao nao gravada: documento ausente na hora de publicar")
+        return
     VectorRepository(PipelineConfig.from_env().rag_db_url).record_curation_decision(decision)
 
 
-def _save(item: dict[str, Any]) -> None:
+def _save(item: dict[str, Any]) -> bool:
     cfg = PipelineConfig.from_env()
     tenant_id, doc_id = item["tenant_id"], item["doc_id"]
     if not VectorRepository(cfg.rag_db_url).save_curation(tenant_id, doc_id, item["curation"]):
         logger.warning("documento %s do tenant %s nao encontrado, curadoria ignorada", doc_id, tenant_id)
-        return
+        return False
     logger.info("curadoria gravada para %s do tenant %s", doc_id, tenant_id)
+    return True
 
 
 @dag(
@@ -147,8 +151,8 @@ def rag_document_curation():
 
     @task(outlets=[CURATED_DOCUMENTS])
     def publish(item: dict[str, Any]) -> None:
-        _save(item)
-        _record(build_decision(item, get_current_context()["run_id"], "automatic", "published", "policy", _now()))
+        saved = _save(item)
+        _record(build_published_decision(item, get_current_context()["run_id"], saved, _now()))
 
     @task
     def build_requests(item: dict[str, Any]) -> dict[str, str]:
@@ -158,21 +162,10 @@ def rag_document_curation():
     def publish_reviewed(pair: tuple) -> None:
         item, hitl_output = pair
         published = is_publish_decision(hitl_output)
-        if published:
-            _save(item)
-        else:
+        saved = _save(item) if published else False
+        if not published:
             logger.info("curadoria descartada para %s do tenant %s", item["doc_id"], item["tenant_id"])
-        _record(
-            build_decision(
-                item,
-                get_current_context()["run_id"],
-                "human_review",
-                "published" if published else "discarded",
-                "operator" if published else hitl_decision_source(hitl_output),
-                _now(),
-                item.get("review_requested_at"),
-            )
-        )
+        _record(build_reviewed_decision(item, get_current_context()["run_id"], saved, hitl_output, _now()))
 
     docs = collect_documents()
     loaded = load_text.expand(doc=docs)

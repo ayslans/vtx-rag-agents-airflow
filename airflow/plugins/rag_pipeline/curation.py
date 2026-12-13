@@ -229,3 +229,21 @@ def hitl_decision_source(hitl_output: dict | None) -> str:
     if not out.get("chosen_options"):
         return "unknown"
     return "operator" if out.get("responded_by_user") else "timeout"
+
+
+def build_published_decision(item: dict, run_id: str, saved: bool, decided_at: str) -> dict | None:
+    # Documento sumiu entre a curadoria e a gravacao: sem linha, para nao inflar metricas.
+    return build_decision(item, run_id, "automatic", "published", "policy", decided_at) if saved else None
+
+
+def build_reviewed_decision(
+    item: dict, run_id: str, saved: bool, hitl_output: dict | None, decided_at: str
+) -> dict | None:
+    published = is_publish_decision(hitl_output)
+    if published and not saved:
+        return None
+    source = "operator" if published else hitl_decision_source(hitl_output)
+    return build_decision(
+        item, run_id, "human_review", "published" if published else "discarded", source, decided_at,
+        item.get("review_requested_at"),
+    )
