@@ -78,7 +78,18 @@ flowchart LR
 * **Migration-safe functional index:** An `IMMUTABLE STRICT PARALLEL SAFE` wrapper (`agent_memory.extract_checkpoint_ts(JSONB)`) backs a composite B-tree index (`idx_vtx_checkpoints_thread_ns_ts_desc`) created via `CREATE INDEX CONCURRENTLY IF NOT EXISTS` after `checkpointer.setup()`, eliminating `Sort` nodes in window-function compaction without touching `checkpoint_migrations`.
 * **Safe operations:** Supports `dry_run=true` previews, uses `@task.short_circuit` if tables are not yet initialized, and runs `VACUUM (ANALYZE)` with `autocommit=True` only when rows were actually deleted.
 
-### 6. Reproducible Local MinIO Build
+### 6. Multi-Agent Enrichment with Human Review
+* **Asset-driven:** each ingestion run emits the Asset `rag_indexed_documents`; the DAG `rag_document_enrichment` (unpaused on creation) runs on it.
+* **Flow:** `collect_documents` → `load_text` → `summarize` / `classify` / `review` (mapped per document, in parallel) → merge → documents with no PII and confidence >= 0.6 are published directly; the rest go to `human_review` (`HITLOperator`, options `Publicar` / `Descartar`, default `Descartar`, 24h timeout) → `publish_reviewed`.
+* **Result:** stored in `documents.metadata->'enrichment'`. Mock mode (no `OPENAI_API_KEY`) uses deterministic rules, so it runs offline.
+* **Manual approval:** open the run in the Airflow UI and answer under *Required Actions*, or call the REST API (JWT from `POST /auth/token`):
+  ```bash
+  curl -X PATCH "http://127.0.0.1:8080/api/v2/dags/rag_document_enrichment/dagRuns/<run_id>/taskInstances/human_review/<map_index>/hitlDetails" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d '{"chosen_options": ["Publicar"], "params_input": {}}'
+  ```
+
+### 7. Reproducible Local MinIO Build
 * MinIO is compiled from source in a multi-stage Go/Alpine Dockerfile (`infra/minio/Dockerfile`) so `docker compose` remains reproducible without relying on deprecated public Community images on Docker Hub, and bucket provisioning runs via `boto3`.
 
 ---
@@ -92,6 +103,7 @@ vtx-rag-agents-airflow/
 │   ├── Dockerfile                        # Custom Airflow 3.4.1 + PyMuPDF/boto3/pgvector
 │   ├── dags/
 │   │   ├── rag_ingestion_dag.py          # MinIO → SHA-256 → PyMuPDF → pgvector
+│   │   ├── rag_enrichment_dag.py         # Asset-triggered multi-agent enrichment + HITL
 │   │   └── agent_memory_pruning_dag.py   # Daily functional-index pruning + VACUUM
 │   ├── plugins/rag_pipeline/             # Reusable ingestion & pruning modules
 │   └── tests/                            # Unit tests (chunking, embeddings, pruning)
@@ -109,7 +121,7 @@ vtx-rag-agents-airflow/
 │   └── postgres/                         # Init SQL: airflow_meta, pgvector+RLS, agent_memory
 ├── scripts/
 │   ├── seed_minio_samples.py             # Multi-tenant sample PDF + Markdown uploader
-│   └── test_e2e_stack.py                 # 7-step full-stack E2E verification suite
+│   └── test_e2e_stack.py                 # 8-step full-stack E2E verification suite
 ├── docker-compose.yml                    # Full stack (non-conflicting host ports)
 ├── Makefile                              # Standardized dev, Docker, DAG, E2E & CI commands
 ├── LICENSE                               # MIT License
@@ -149,7 +161,7 @@ make dag-ingest # Unpauses and triggers rag_minio_pgvector_ingestion (default: T
 ### 3. Verify Everything Automatically (E2E)
 ```bash
 make venv       # Creates .venv and installs dev dependencies
-make test-e2e   # Runs all 7 live checks: health, seed, dedup, RLS, SSE, restart & pruning
+make test-e2e   # Runs all 8 live checks: health, seed, dedup, RLS, SSE, restart, pruning & enrichment
 ```
 
 ### 4. Query Hybrid Search, SSE Agent & Persistent Memory Manually
@@ -225,7 +237,7 @@ make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart 
 | **Ruff Lint** | `E`, `F`, `I`, `UP`, `B` rules across `api/`, `airflow/`, and `scripts/` |
 | **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, Airflow DAG-as-a-Tool trigger |
 | **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, L2-normalized mock embeddings, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)` |
-| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability |
+| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability, multi-agent enrichment |
 
 ---
 

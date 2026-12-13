@@ -27,7 +27,7 @@ make lint-fix
 make test-api               # cd api && pytest -v
 make test-airflow           # PYTHONPATH=airflow/plugins pytest -v airflow/tests
 make ci                     # lint + test (espelho exato do GitHub Actions)
-make test-e2e               # exige stack no ar; 7 checagens live
+make test-e2e               # exige stack no ar; 8 checagens live
 make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=true
 make logs s=api | make db-shell | make reset   # reset apaga volumes
 ```
@@ -71,6 +71,7 @@ api/src/
 2. **Busca** (`POST /v1/search`): `X-Tenant-ID` → embed da query → transação asyncpg: `set_config('app.current_tenant', $1, true)` **antes** de `hybrid_search_chunks()` (SECURITY INVOKER, RRF k=60).
 3. **Agente** (`POST /v1/agent/chat`, SSE): `router → retrieve_context | trigger_reingestion → synthesize`. Eventos: `status`, `sources` (sem `content`), `tool_result`, `token`, `done`. Thread persistida como `<tenant_id>:<thread_id>` no schema `agent_memory`.
 4. **Manutenção** (`rag_agent_memory_pruning`, diário 03:00 UTC): short-circuit se tabelas não existem → garante índice funcional → TTL + compactação `keep_last_n` + blobs órfãos em uma transação → `VACUUM (ANALYZE)` em autocommit só se deletou algo.
+5. **Enriquecimento** (`rag_document_enrichment`, agendada pelo Asset `rag_indexed_documents`, sem pausa inicial): a ingestão emite `{"documents": [{tenant_id, doc_id}], "mock": bool}` → `collect_documents` (dedup por documento) → `load_text` (texto até `ENRICHMENT_MAX_CHARS`; sumiu, descarta) → agentes `summarize`/`classify`/`review` mapeados em paralelo → merge (resumo ≤ 280 chars, ≤ 5 tópicos, confiança em `[0,1]`) → seguros (sem PII e confiança >= 0.6) vão direto a `publish`; sinalizados vão a `human_review` (`HITLOperator`, `Publicar`/`Descartar`, default `Descartar`, 24h) → `publish_reviewed`. Resultado em `documents.metadata->'enrichment'`.
 
 ## Regras invioláveis (segurança e multi-tenancy)
 
@@ -80,7 +81,12 @@ api/src/
 - Todo endpoint novo exige `Depends(require_tenant)` (400 sem header). Todo thread_id passa por `RagAgentService._scope_thread_id`.
 - SQL sempre parametrizado (`$1` asyncpg, `%s` psycopg2). Interpolação f-string só com constantes do módulo (`PRUNING_INDEX_NAME`, `TARGET_TABLES`).
 - Segredos vêm de `.env` (gitignored) / variáveis de ambiente. Nunca commite `.env` nem chave real. `AIRFLOW_JWT_SECRET` é obrigatório (todos os serviços Airflow precisam do mesmo valor); `make env` gera. Um `.env` anterior à migração para Airflow 3 exige adicionar `AIRFLOW_JWT_SECRET` à mão (ou apague o `.env` e rode `make env`). Dívida conhecida: senha de `vtx_app` está fixa em `02-rag-schema.sql`, `docker-compose.yml` e no default de `config.py`; não replique o padrão, e ao mexer, mova para variável.
-- Portas publicadas só em `127.0.0.1`. Mantenha assim.
+- Agentes de enriquecimento vivem em `airflow/plugins/rag_pipeline/enrichment.py` (e `repository.py`), sem importar `airflow`: o CI roda `airflow/tests` sem Airflow. A DAG só faz fiação.
+- Nada sinalizado (PII ou confiança < 0.6) é gravado sem aprovação humana; resposta ausente, vazia ou expirada vale `Descartar`.
+- O payload do Asset é contrato: mudar exige mudar `build_indexed_event` e `flatten_asset_extras` juntos.
+- `max_active_runs=1` mais um HITL pendente (até 24h) atrasa as próximas runs de enriquecimento de todos os tenants.
+- Texto do documento (até `ENRICHMENT_MAX_CHARS`) e o corpo do HITL trafegam por XCom e HITL details no banco de metadados do Airflow, visíveis a qualquer usuário do Airflow. Não amplie o trecho nem inclua dados além do necessário.
+- Aprovação manual: UI (Required Actions) ou `PATCH /api/v2/dags/rag_document_enrichment/dagRuns/{run_id}/taskInstances/human_review/{map_index}/hitlDetails` com `{"chosen_options": ["Publicar"], "params_input": {}}`.- Portas publicadas só em `127.0.0.1`. Mantenha assim.
 - Validação de entrada em `interfaces/http/schemas.py` com limites (`min_length`, `max_length`, `ge/le`). Campo novo sempre com limite.
 
 ## Modo mock (contrato)
@@ -113,7 +119,7 @@ api/src/
 - Unitários com fakes escritos à mão (classes `_Fake*`) e injeção por construtor/`connect_fn`; não use mocks de rede nem banco real em `api/tests` e `airflow/tests`.
 - `asyncio_mode = "auto"`: testes async não precisam de decorator.
 - Toda mudança de comportamento ganha teste na suíte do deployable afetado. Regras de RLS, escopo de thread, ordem de SQL e dry-run têm testes obrigatórios.
-- E2E (`scripts/test_e2e_stack.py`) cobre integração real; rode após mudar SQL, compose, DAG ou contrato HTTP.
+- E2E (`scripts/test_e2e_stack.py`) cobre integração real; rode após mudar SQL, compose, DAG ou contrato HTTP. São 8 checagens; a 8 cobre só o caminho automático do enriquecimento (mock sem PII). O HITL (aprovação e timeout com default `Descartar`) não é coberto pelo E2E.
 
 ## Git e entrega
 
