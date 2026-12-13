@@ -20,7 +20,11 @@ class AirflowRestClient:
     async def _get_token(self) -> str:
         resp = await self._http.post(f"{self._api_url}/auth/token", json=self._credentials, timeout=15.0)
         resp.raise_for_status()
-        return resp.json()["access_token"]
+        try:
+            return resp.json()["access_token"]
+        except (ValueError, KeyError, TypeError) as exc:
+            # Mantem o contrato httpx.HTTPError -> 502 na rota.
+            raise httpx.HTTPError("resposta de token do Airflow sem access_token") from exc
 
     async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]:
         token = await self._get_token()

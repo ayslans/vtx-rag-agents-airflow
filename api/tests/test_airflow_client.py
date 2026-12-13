@@ -48,3 +48,18 @@ async def test_trigger_ingestion_raises_on_auth_failure() -> None:
 
     with pytest.raises(httpx.HTTPStatusError):
         await client.trigger_ingestion("t1")
+
+
+@pytest.mark.parametrize(
+    "token_response",
+    [httpx.Response(200, json={"detail": "sem token"}), httpx.Response(200, text="<html>oops</html>")],
+)
+async def test_trigger_ingestion_raises_http_error_on_malformed_token(token_response: httpx.Response) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return token_response
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = AirflowRestClient(http, "http://airflow", "u", "p", "dag_x")
+
+    with pytest.raises(httpx.HTTPError):
+        await client.trigger_ingestion("t1")
