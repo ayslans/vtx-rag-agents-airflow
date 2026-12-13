@@ -63,6 +63,32 @@ class CheckpointPruner:
         finally:
             conn.close()
 
+    def record_run(self, run_id: str, stats: dict, vacuumed: bool) -> None:
+        conn = self._connect()
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO memory_pruning_runs (
+                        run_id, dry_run, expired_threads_checkpoints, compacted_checkpoints,
+                        deleted_writes, deleted_blobs, total_deleted, vacuumed
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (run_id) DO NOTHING
+                    """,
+                    (
+                        run_id,
+                        stats["dry_run"],
+                        stats["expired_threads_checkpoints"],
+                        stats["compacted_checkpoints"],
+                        stats["deleted_writes"],
+                        stats["deleted_blobs"],
+                        stats["total_deleted"],
+                        vacuumed,
+                    ),
+                )
+        finally:
+            conn.close()
+
     def ensure_pruning_index(self) -> str:
         conn = self._connect()
         conn.autocommit = True

@@ -9,6 +9,7 @@ import pytest
 
 from rag_pipeline.chunking import chunk_document, compute_sha256
 from rag_pipeline.embeddings import BatchEmbedder
+from rag_pipeline.maintenance import CheckpointPruner, PruningStats
 from rag_pipeline.repository import VectorRepository
 
 
@@ -84,6 +85,54 @@ def test_save_curation_returns_false_when_no_row_matches() -> None:
     cursor = _FakeCursor(rowcount=0)
 
     assert _repo(cursor).save_curation("tenant_b", "doc-of-tenant-a", {}) is False
+
+
+def test_record_ingestion_event_sets_tenant_then_upserts() -> None:
+    cursor = _FakeCursor()
+
+    _repo(cursor).record_ingestion_event("run-1", "tenant_a", "s3://f.pdf", "h" * 64, "indexed", "doc-1", 3)
+
+    (sql0, p0), (sql1, p1) = cursor.executed
+    assert "set_config('app.current_tenant'" in sql0 and p0 == ("tenant_a",)
+    assert "INSERT INTO ingestion_events" in sql1 and "ON CONFLICT (run_id, tenant_id, source_uri)" in sql1
+    assert p1 == ("run-1", "tenant_a", "s3://f.pdf", "h" * 64, "doc-1", "indexed", 3)
+
+
+def test_record_curation_decision_is_idempotent_upsert() -> None:
+    cursor = _FakeCursor()
+    decision = {
+        "run_id": "run-1",
+        "tenant_id": "tenant_a",
+        "document_id": "doc-1",
+        "route": "human_review",
+        "decision": "discarded",
+        "decision_source": "timeout",
+        "contains_pii": True,
+        "confidence": 0.4,
+        "agent_error": False,
+        "review_requested_at": None,
+        "decided_at": "2026-12-13T00:00:00+00:00",
+        "model": "gpt-4o-mini",
+    }
+
+    _repo(cursor).record_curation_decision(decision)
+
+    (sql0, p0), (sql1, p1) = cursor.executed
+    assert "set_config('app.current_tenant'" in sql0 and p0 == ("tenant_a",)
+    assert "INSERT INTO curation_decisions" in sql1 and "ON CONFLICT (run_id, document_id) DO UPDATE" in sql1
+    assert p1 == tuple(decision.values())
+
+
+def test_record_pruning_run_inserts_stats() -> None:
+    cursor = _FakeCursor()
+    conn = _FakeConnection(cursor)
+    stats = PruningStats(False, 1, 2, 3, 4).to_dict()
+
+    CheckpointPruner("postgresql://x", connect_fn=lambda _: conn).record_run("run-1", stats, True)
+
+    ((sql, params),) = cursor.executed
+    assert "INSERT INTO memory_pruning_runs" in sql and "ON CONFLICT (run_id) DO NOTHING" in sql
+    assert params == ("run-1", False, 1, 2, 3, 4, 10, True) and conn.closed
 
 
 def _make_pdf(pages: list[str]) -> bytes:

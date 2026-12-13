@@ -64,6 +64,67 @@ class VectorRepository:
             )
             return cur.rowcount == 1
 
+    def record_ingestion_event(
+        self,
+        run_id: str,
+        tenant_id: str,
+        source_uri: str,
+        content_hash: str,
+        status: str,
+        document_id: str | None,
+        chunk_count: int,
+    ) -> None:
+        with self._transaction(tenant_id) as cur:
+            cur.execute(
+                """
+                INSERT INTO ingestion_events (
+                    run_id, tenant_id, source_uri, content_hash, document_id, status, chunk_count
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (run_id, tenant_id, source_uri) DO UPDATE SET
+                    content_hash = EXCLUDED.content_hash,
+                    document_id = EXCLUDED.document_id,
+                    status = EXCLUDED.status,
+                    chunk_count = EXCLUDED.chunk_count
+                """,
+                (run_id, tenant_id, source_uri, content_hash, document_id, status, chunk_count),
+            )
+
+    def record_curation_decision(self, decision: dict) -> None:
+        with self._transaction(decision["tenant_id"]) as cur:
+            cur.execute(
+                """
+                INSERT INTO curation_decisions (
+                    run_id, tenant_id, document_id, route, decision, decision_source, contains_pii,
+                    confidence, agent_error, review_requested_at, decided_at, model
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (run_id, document_id) DO UPDATE SET
+                    tenant_id = EXCLUDED.tenant_id,
+                    route = EXCLUDED.route,
+                    decision = EXCLUDED.decision,
+                    decision_source = EXCLUDED.decision_source,
+                    contains_pii = EXCLUDED.contains_pii,
+                    confidence = EXCLUDED.confidence,
+                    agent_error = EXCLUDED.agent_error,
+                    review_requested_at = EXCLUDED.review_requested_at,
+                    decided_at = EXCLUDED.decided_at,
+                    model = EXCLUDED.model
+                """,
+                (
+                    decision["run_id"],
+                    decision["tenant_id"],
+                    decision["document_id"],
+                    decision["route"],
+                    decision["decision"],
+                    decision["decision_source"],
+                    decision["contains_pii"],
+                    decision["confidence"],
+                    decision["agent_error"],
+                    decision["review_requested_at"],
+                    decision["decided_at"],
+                    decision["model"],
+                ),
+            )
+
     def upsert_document(
         self,
         tenant_id: str,
