@@ -177,3 +177,55 @@ def build_review_request(item: dict) -> dict:
 
 def is_publish_decision(hitl_output: dict | None) -> bool:
     return PUBLISH_OPTION in ((hitl_output or {}).get("chosen_options") or [])
+
+
+def build_decision(
+    item: dict,
+    run_id: str,
+    route: str,
+    decision: str,
+    decision_source: str,
+    decided_at: str,
+    review_requested_at: str | None = None,
+) -> dict:
+    curation = item["curation"]
+    review = curation["review"]
+    return {
+        "run_id": run_id,
+        "tenant_id": item["tenant_id"],
+        "document_id": item["doc_id"],
+        "route": route,
+        "decision": decision,
+        "decision_source": decision_source,
+        "contains_pii": review["contains_pii"],
+        "confidence": review["confidence"],
+        "agent_error": "falha do agente" in review["notes"],
+        "review_requested_at": review_requested_at,
+        "decided_at": decided_at,
+        "model": curation["model"],
+    }
+
+
+def build_not_curated_decision(doc: dict, run_id: str, decided_at: str) -> dict:
+    return {
+        "run_id": run_id,
+        "tenant_id": doc["tenant_id"],
+        "document_id": doc["doc_id"],
+        "route": "not_curated",
+        "decision": "skipped_no_text",
+        "decision_source": "policy",
+        "contains_pii": None,
+        "confidence": None,
+        "agent_error": False,
+        "review_requested_at": None,
+        "decided_at": decided_at,
+        "model": None,
+    }
+
+
+def hitl_decision_source(hitl_output: dict | None) -> str:
+    # 3.4.1: resposta humana traz responded_by_user {id, name}; o default de timeout vem com ele None.
+    out = hitl_output or {}
+    if not out.get("chosen_options"):
+        return "unknown"
+    return "operator" if out.get("responded_by_user") else "timeout"

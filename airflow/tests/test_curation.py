@@ -10,10 +10,13 @@ from rag_pipeline.curation import (
     DocumentSummary,
     DocumentTopics,
     QualityReview,
+    build_decision,
     build_indexed_event,
+    build_not_curated_decision,
     build_review_request,
     documents_from_conf,
     flatten_asset_extras,
+    hitl_decision_source,
     is_publish_decision,
     merge_curation,
     needs_human_review,
@@ -172,3 +175,72 @@ def test_is_publish_decision_defaults_to_discard():
     assert not is_publish_decision({"chosen_options": ["Descartar"]})
     assert not is_publish_decision({})
     assert not is_publish_decision(None)
+
+
+def test_build_decision_maps_review_fields() -> None:
+    item = {
+        "tenant_id": "t1",
+        "doc_id": "d1",
+        "curation": {"review": {"contains_pii": True, "confidence": 0.4, "notes": "falha do agente: X"}, "model": "m"},
+    }
+    got = build_decision(
+        item, "run1", "human_review", "discarded", "timeout", "2026-01-02T00:00:00+00:00", "2026-01-01T00:00:00+00:00"
+    )
+    assert got == {
+        "run_id": "run1",
+        "tenant_id": "t1",
+        "document_id": "d1",
+        "route": "human_review",
+        "decision": "discarded",
+        "decision_source": "timeout",
+        "contains_pii": True,
+        "confidence": 0.4,
+        "agent_error": True,
+        "review_requested_at": "2026-01-01T00:00:00+00:00",
+        "decided_at": "2026-01-02T00:00:00+00:00",
+        "model": "m",
+    }
+
+
+def test_build_decision_without_agent_error_or_review_request() -> None:
+    item = {
+        "tenant_id": "t1",
+        "doc_id": "d1",
+        "curation": {"review": {"contains_pii": False, "confidence": 0.9, "notes": ""}, "model": "m"},
+    }
+    got = build_decision(item, "run1", "automatic", "published", "policy", "2026-01-02T00:00:00+00:00")
+    assert got["agent_error"] is False
+    assert got["review_requested_at"] is None
+
+
+def test_build_not_curated_decision() -> None:
+    got = build_not_curated_decision({"tenant_id": "t1", "doc_id": "d1"}, "run1", "2026-01-02T00:00:00+00:00")
+    assert got == {
+        "run_id": "run1",
+        "tenant_id": "t1",
+        "document_id": "d1",
+        "route": "not_curated",
+        "decision": "skipped_no_text",
+        "decision_source": "policy",
+        "contains_pii": None,
+        "confidence": None,
+        "agent_error": False,
+        "review_requested_at": None,
+        "decided_at": "2026-01-02T00:00:00+00:00",
+        "model": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (None, "unknown"),
+        ({}, "unknown"),
+        ({"chosen_options": []}, "unknown"),
+        ({"chosen_options": ["Descartar"], "responded_by_user": None}, "timeout"),
+        ({"chosen_options": ["Publicar"], "responded_by_user": {"id": "1", "name": "ana"}}, "operator"),
+        ({"chosen_options": ["Descartar"], "responded_by_user": {"id": "1", "name": "ana"}}, "operator"),
+    ],
+)
+def test_hitl_decision_source(output: dict | None, expected: str) -> None:
+    assert hitl_decision_source(output) == expected

@@ -227,3 +227,20 @@ def _trigger_rule(dag_file: str, task_name: str) -> str | None:
 )
 def test_reduce_tasks_tolerate_partial_mapped_failure(dag_file: str, task_name: str) -> None:
     assert _trigger_rule(dag_file, task_name) == "all_done_min_one_success"
+
+
+def _outlet_names(dag_file: str, task_name: str) -> list[str]:
+    tree = ast.parse((DAGS_DIR / dag_file).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == task_name)
+    return [
+        el.id
+        for deco in fn.decorator_list
+        for kw in getattr(deco, "keywords", [])
+        if kw.arg == "outlets"
+        for el in kw.value.elts
+    ]
+
+
+@pytest.mark.parametrize("task_name", ["publish", "publish_reviewed"])
+def test_publish_tasks_emit_curated_documents_asset(task_name: str) -> None:
+    assert "CURATED_DOCUMENTS" in _outlet_names("rag_document_curation_dag.py", task_name)

@@ -55,12 +55,19 @@ def rag_document_ingestion():
             cfg.minio_endpoint, cfg.minio_access_key, cfg.minio_secret_key, cfg.minio_bucket
         )
         repo = VectorRepository(cfg.rag_db_url)
+        run_id = get_current_context()["run_id"]
+
+        def record(status: str, document_id: str | None, chunk_count: int) -> None:
+            repo.record_ingestion_event(
+                run_id, doc["tenant_id"], doc["source_uri"], content_hash, status, document_id, chunk_count
+            )
 
         raw_bytes = storage.download_bytes(doc["key"])
         content_hash = compute_sha256(raw_bytes)
 
         if repo.hash_exists(doc["tenant_id"], content_hash):
             logger.info("Skipping duplicate: %s (sha256=%s)", doc["source_uri"], content_hash[:12])
+            record("skipped", None, 0)
             return {
                 "tenant_id": doc["tenant_id"],
                 "key": doc["key"],
@@ -71,6 +78,7 @@ def rag_document_ingestion():
         chunks = chunk_document(raw_bytes, doc["filename"], cfg.chunk_size, cfg.chunk_overlap)
         if not chunks:
             logger.warning("No extractable text found in %s", doc["source_uri"])
+            record("empty", None, 0)
             return {
                 "tenant_id": doc["tenant_id"],
                 "key": doc["key"],
@@ -102,6 +110,7 @@ def rag_document_ingestion():
         logger.info(
             "Indexed %s -> doc_id=%s (%d chunks)", doc["source_uri"], doc_id, len(chunks)
         )
+        record("indexed", doc_id, len(chunks))
         return {
             "tenant_id": doc["tenant_id"],
             "key": doc["key"],

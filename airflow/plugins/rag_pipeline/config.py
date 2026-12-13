@@ -2,6 +2,7 @@ import os
 from dataclasses import dataclass
 
 INDEXED_DOCUMENTS_ASSET = "rag_indexed_documents"
+CURATED_DOCUMENTS_ASSET = "rag_curated_documents"
 PLACEHOLDER_KEY_PREFIX = "sk-proj-replace"
 
 

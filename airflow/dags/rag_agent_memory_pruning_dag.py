@@ -86,10 +86,18 @@ def rag_agent_memory_pruning():
         logger.info("VACUUM (ANALYZE) completed for tables: %s", tables)
         return {"vacuumed": True, "tables": tables}
 
+    @task
+    def record_pruning_run(stats: dict[str, Any], vacuum_result: dict[str, Any]) -> None:
+        run_id = get_current_context()["run_id"]
+        CheckpointPruner(PipelineConfig.from_env().rag_db_url).record_run(run_id, stats, vacuum_result["vacuumed"])
+        logger.info("Pruning run %s recorded", run_id)
+
     ready = verify_checkpoint_tables()
     indexed = ensure_pruning_index()
     pruning_stats = prune_checkpoints()
-    ready >> indexed >> pruning_stats >> vacuum_tables(pruning_stats)
+    vacuum_result = vacuum_tables(pruning_stats)
+    ready >> indexed >> pruning_stats >> vacuum_result
+    record_pruning_run(pruning_stats, vacuum_result)
 
 
 rag_agent_memory_pruning()

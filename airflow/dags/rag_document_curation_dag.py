@@ -6,15 +6,18 @@ from typing import Any
 from airflow.providers.standard.operators.hitl import HITLOperator
 from airflow.sdk import Asset, dag, get_current_context, task
 
-from rag_pipeline.config import INDEXED_DOCUMENTS_ASSET, PipelineConfig
+from rag_pipeline.config import CURATED_DOCUMENTS_ASSET, INDEXED_DOCUMENTS_ASSET, PipelineConfig
 from rag_pipeline.curation import (
     REVIEW_FALLBACK,
     SUMMARY_FALLBACK,
     TOPICS_FALLBACK,
     CurationAgents,
+    build_decision,
+    build_not_curated_decision,
     build_review_request,
     documents_from_conf,
     flatten_asset_extras,
+    hitl_decision_source,
     is_publish_decision,
     merge_curation,
     partition_by_review,
@@ -25,6 +28,7 @@ from rag_pipeline.repository import VectorRepository
 logger = logging.getLogger(__name__)
 
 INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
+CURATED_DOCUMENTS = Asset(name=CURATED_DOCUMENTS_ASSET)
 
 
 def _agents(cfg: PipelineConfig) -> CurationAgents:
@@ -40,13 +44,21 @@ def _run(doc: dict[str, Any], agent: str, call: Callable[[], Any], fallback: dic
     return out
 
 
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _record(decision: dict[str, Any]) -> None:
+    VectorRepository(PipelineConfig.from_env().rag_db_url).record_curation_decision(decision)
+
+
 def _save(item: dict[str, Any]) -> None:
     cfg = PipelineConfig.from_env()
     tenant_id, doc_id = item["tenant_id"], item["doc_id"]
     if not VectorRepository(cfg.rag_db_url).save_curation(tenant_id, doc_id, item["curation"]):
-        logger.warning("documento %s do tenant %s nao encontrado, curadoria ignorado", doc_id, tenant_id)
+        logger.warning("documento %s do tenant %s nao encontrado, curadoria ignorada", doc_id, tenant_id)
         return
-    logger.info("curadoria gravado para %s do tenant %s", doc_id, tenant_id)
+    logger.info("curadoria gravada para %s do tenant %s", doc_id, tenant_id)
 
 
 @dag(
@@ -90,9 +102,11 @@ def rag_document_curation():
     @task(trigger_rule="all_done_min_one_success")
     def keep_with_text(loaded: list[dict[str, Any]]) -> list[dict[str, Any]]:
         present = []
+        run_id = get_current_context()["run_id"]
         for doc in loaded:
             if not doc["text"]:
                 logger.warning("documento %s do tenant %s sem texto, descartado", doc["doc_id"], doc["tenant_id"])
+                _record(build_not_curated_decision(doc, run_id, _now()))
                 continue
             present.append(doc)
         return present
@@ -126,25 +140,39 @@ def rag_document_curation():
 
     @task(trigger_rule="all_done_min_one_success")
     def review_items(merged: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        items = partition_by_review(list(merged))["review"]
+        requested_at = _now()
+        items = [{**i, "review_requested_at": requested_at} for i in partition_by_review(list(merged))["review"]]
         logger.info("%d documento(s) para revisao humana", len(items))
         return items
 
-    @task
+    @task(outlets=[CURATED_DOCUMENTS])
     def publish(item: dict[str, Any]) -> None:
         _save(item)
+        _record(build_decision(item, get_current_context()["run_id"], "automatic", "published", "policy", _now()))
 
     @task
     def build_requests(item: dict[str, Any]) -> dict[str, str]:
         return build_review_request(item)
 
-    @task
+    @task(outlets=[CURATED_DOCUMENTS])
     def publish_reviewed(pair: tuple) -> None:
-        item, decision = pair
-        if not is_publish_decision(decision):
-            logger.info("curadoria descartado para %s do tenant %s", item["doc_id"], item["tenant_id"])
-            return
-        _save(item)
+        item, hitl_output = pair
+        published = is_publish_decision(hitl_output)
+        if published:
+            _save(item)
+        else:
+            logger.info("curadoria descartada para %s do tenant %s", item["doc_id"], item["tenant_id"])
+        _record(
+            build_decision(
+                item,
+                get_current_context()["run_id"],
+                "human_review",
+                "published" if published else "discarded",
+                "operator" if published else hitl_decision_source(hitl_output),
+                _now(),
+                item.get("review_requested_at"),
+            )
+        )
 
     docs = collect_documents()
     loaded = load_text.expand(doc=docs)
