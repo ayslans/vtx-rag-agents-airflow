@@ -1,0 +1,39 @@
+name: README badges
+
+# Mantém as versões das flags do README iguais às fixadas no projeto
+# (ex.: depois de aceitar um PR do Dependabot).
+on:
+  push:
+    branches: [main]
+    paths:
+      - airflow/Dockerfile
+      - airflow/requirements.txt
+      - docker-compose.yml
+      - .github/workflows/ci.yml
+      - scripts/update_readme_badges.py
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: readme-badges
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync badge versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python scripts/update_readme_badges.py
+      - name: Commit updated README
+        run: |
+          git diff --quiet -- README.md && { echo "nada a atualizar"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs(readme): sync technology badge versions" -- README.md
+          git push

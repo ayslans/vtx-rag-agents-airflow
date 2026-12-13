@@ -143,6 +143,7 @@ Detalhe do pipeline offline (tasks, trigger rules, retries, Assets, `conf`, tabe
 - CI roda em push/PR para `main`; mantenha `make ci` verde localmente antes de abrir PR.
 - Fixe versões: `airflow/requirements.txt` com `==`; `api/pyproject.toml` com faixas `>=x,<major`.
 - Dependabot (`.github/dependabot.yml`) abre PRs semanais (segunda) para pip em `api/` e `airflow/`, GitHub Actions e Dockerfiles, agrupando minor/patch. Bump em `airflow/requirements.txt` precisa caber nas `constraints-3.4.1`: o CI não constrói a imagem, então rode `make build` antes de aceitar. `apache/airflow` é ignorado de propósito; upgrade do Airflow é manual.
+- Versões nas flags do README são sincronizadas por `scripts/update_readme_badges.py`, rodado pelo workflow `.github/workflows/readme-badges.yml` a cada push na `main` que mude Dockerfile, requirements, compose ou ci.yml. Flag nova com versão: adicione a fonte em `BADGES` no script; não edite o número à mão.
 - Dívida a corrigir quando tocar: `api/src/vtx_rag_api.egg-info/` está versionado (deveria estar no `.gitignore`); versão da API diverge (`0.2.0` em `app.py`, `0.1.0` no `pyproject.toml`); `infra/minio/Dockerfile` clona o HEAD do MinIO (fixe uma tag para reprodutibilidade).
 
 ## Diretrizes de evolução (não implemente sem demanda)
