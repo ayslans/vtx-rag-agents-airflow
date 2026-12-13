@@ -71,7 +71,7 @@ api/src/
 2. **Busca** (`POST /v1/search`): `X-Tenant-ID` → embed da query → transação asyncpg: `set_config('app.current_tenant', $1, true)` **antes** de `hybrid_search_chunks()` (SECURITY INVOKER, RRF k=60).
 3. **Agente** (`POST /v1/agent/chat`, SSE): `router → retrieve_context | trigger_reingestion → synthesize`. Eventos: `status`, `sources` (sem `content`), `tool_result`, `token`, `done`. Thread persistida como `<tenant_id>:<thread_id>` no schema `agent_memory`.
 4. **Manutenção** (`rag_agent_memory_pruning`, diário 03:00 UTC): short-circuit se tabelas não existem → garante índice funcional → TTL + compactação `keep_last_n` + blobs órfãos em uma transação → `VACUUM (ANALYZE)` em autocommit só se deletou algo.
-5. **Enriquecimento** (`rag_document_enrichment`, agendada pelo Asset `rag_indexed_documents`, sem pausa inicial): a ingestão emite `{"documents": [{tenant_id, doc_id}], "mock": bool}` → `collect_documents` (dedup por documento) → `load_text` (texto até `ENRICHMENT_MAX_CHARS`; sumiu, descarta) → agentes `summarize`/`classify`/`review` mapeados em paralelo → merge (resumo ≤ 280 chars, ≤ 5 tópicos, confiança em `[0,1]`) → seguros (sem PII e confiança >= 0.6) vão direto a `publish`; sinalizados vão a `human_review` (`HITLOperator`, `Publicar`/`Descartar`, default `Descartar`, 24h) → `publish_reviewed`. Resultado em `documents.metadata->'enrichment'`.
+5. **Enriquecimento** (`rag_document_enrichment`, agendada pelo Asset `rag_indexed_documents`, sem pausa inicial): a ingestão emite `{"documents": [{tenant_id, doc_id}], "mock": bool}` → `collect_documents` (dedup por documento) → `load_text` (texto até `ENRICHMENT_MAX_CHARS`; sumiu, descarta) → agentes `summarize`/`classify`/`review` mapeados em paralelo → merge (resumo ≤ 280 chars, ≤ 5 tópicos, confiança em `[0,1]`) → seguros (sem PII e confiança >= 0.6) vão direto a `publish`; sinalizados vão a `human_review` (`HITLOperator`, `Publicar`/`Descartar`, default `Descartar`, 24h) → `publish_reviewed`. Resultado em `documents.metadata->'enrichment'`. Aprovação manual: UI (Required Actions) ou `PATCH /api/v2/dags/rag_document_enrichment/dagRuns/{run_id}/taskInstances/human_review/{map_index}/hitlDetails` com `{"chosen_options": ["Publicar"], "params_input": {}}`.
 
 ## Regras invioláveis (segurança e multi-tenancy)
 
@@ -86,7 +86,7 @@ api/src/
 - O payload do Asset é contrato: mudar exige mudar `build_indexed_event` e `flatten_asset_extras` juntos.
 - `max_active_runs=1` mais um HITL pendente (até 24h) atrasa as próximas runs de enriquecimento de todos os tenants.
 - Texto do documento (até `ENRICHMENT_MAX_CHARS`) e o corpo do HITL trafegam por XCom e HITL details no banco de metadados do Airflow, visíveis a qualquer usuário do Airflow. Não amplie o trecho nem inclua dados além do necessário.
-- Aprovação manual: UI (Required Actions) ou `PATCH /api/v2/dags/rag_document_enrichment/dagRuns/{run_id}/taskInstances/human_review/{map_index}/hitlDetails` com `{"chosen_options": ["Publicar"], "params_input": {}}`.- Portas publicadas só em `127.0.0.1`. Mantenha assim.
+- Portas publicadas só em `127.0.0.1`. Mantenha assim.
 - Validação de entrada em `interfaces/http/schemas.py` com limites (`min_length`, `max_length`, `ge/le`). Campo novo sempre com limite.
 
 ## Modo mock (contrato)

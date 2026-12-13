@@ -177,6 +177,7 @@ def run_e2e() -> None:
             chunks_after_first = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM documents WHERE status = 'indexed'")
             indexed_after_first = int(cur.fetchone()[0])
+        assert indexed_after_first > 0, "No indexed documents after run 1; enrichment check would pass vacuously"
 
         assert docs_after_first >= 2, f"Expected >= 2 documents, got {docs_after_first}"
         assert chunks_after_first >= 3, f"Expected >= 3 chunks, got {chunks_after_first}"
