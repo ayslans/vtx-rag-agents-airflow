@@ -1,6 +1,6 @@
 apache-airflow-providers-fab==3.12.0
 boto3==1.43.117
-pymupdf==1.25.3
+pymupdf==2.2
 openai==3.65.0
 psycopg2-binary==2.9.13
 pgvector==0.5.1
