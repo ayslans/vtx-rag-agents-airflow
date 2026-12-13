@@ -1,9 +1,86 @@
+import json
 import math
+from typing import Any
 
 import pymupdf
 
 from rag_pipeline.chunking import chunk_document, compute_sha256
 from rag_pipeline.embeddings import BatchEmbedder
+from rag_pipeline.repository import VectorRepository
+
+
+class _FakeCursor:
+    def __init__(self, fetchone_value: tuple[Any, ...] | None = None, rowcount: int = 0) -> None:
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
+        self._fetchone_value = fetchone_value
+        self.rowcount = rowcount
+
+    def __enter__(self) -> "_FakeCursor":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        self.executed.append((sql, params))
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._fetchone_value
+
+
+class _FakeConnection:
+    def __init__(self, cursor: _FakeCursor) -> None:
+        self._cursor = cursor
+        self.closed = False
+
+    def __enter__(self) -> "_FakeConnection":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def cursor(self) -> _FakeCursor:
+        return self._cursor
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _repo(cursor: _FakeCursor) -> VectorRepository:
+    conn = _FakeConnection(cursor)
+    return VectorRepository("postgresql://x", connect_fn=lambda _: conn)
+
+
+def test_fetch_document_text_sets_tenant_then_filters_by_tenant() -> None:
+    cursor = _FakeCursor(fetchone_value=("abcdef",))
+
+    assert _repo(cursor).fetch_document_text("tenant_a", "doc-1", max_chars=3) == "abc"
+
+    (sql0, p0), (sql1, p1) = cursor.executed
+    assert "set_config('app.current_tenant'" in sql0 and p0 == ("tenant_a",)
+    assert "tenant_id = %s" in sql1 and "document_id = %s" in sql1 and p1[:2] == ("tenant_a", "doc-1")
+
+
+def test_fetch_document_text_returns_empty_when_document_missing() -> None:
+    cursor = _FakeCursor(fetchone_value=(None,))
+
+    assert _repo(cursor).fetch_document_text("tenant_a", "gone", max_chars=100) == ""
+
+
+def test_save_enrichment_merges_jsonb_scoped_by_tenant() -> None:
+    cursor = _FakeCursor(rowcount=1)
+
+    assert _repo(cursor).save_enrichment("tenant_a", "doc-1", {"summary": "s"}) is True
+
+    sql, params = cursor.executed[-1]
+    assert "metadata || jsonb_build_object('enrichment'" in sql and "tenant_id = %s" in sql
+    assert json.loads(params[0]) == {"summary": "s"} and params[1:] == ("tenant_a", "doc-1")
+
+
+def test_save_enrichment_returns_false_when_no_row_matches() -> None:
+    cursor = _FakeCursor(rowcount=0)
+
+    assert _repo(cursor).save_enrichment("tenant_b", "doc-of-tenant-a", {}) is False
 
 
 def _make_pdf(pages: list[str]) -> bytes:

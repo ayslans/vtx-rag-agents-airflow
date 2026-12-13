@@ -1,8 +1,6 @@
 import json
+from collections.abc import Callable
 from contextlib import contextmanager
-
-import psycopg2
-from psycopg2.extras import execute_values
 
 from rag_pipeline.chunking import TextChunk
 
@@ -11,13 +9,21 @@ def _to_pgvector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{v:.8f}" for v in vec) + "]"
 
 
+def _default_connect(db_url: str):
+    # Import tardio: o CI roda airflow/tests sem psycopg2 instalado.
+    import psycopg2
+
+    return psycopg2.connect(db_url)
+
+
 class VectorRepository:
-    def __init__(self, db_url: str) -> None:
+    def __init__(self, db_url: str, connect_fn: Callable = _default_connect) -> None:
         self._db_url = db_url
+        self._connect = connect_fn
 
     @contextmanager
     def _transaction(self, tenant_id: str):
-        conn = psycopg2.connect(self._db_url)
+        conn = self._connect(self._db_url)
         try:
             with conn, conn.cursor() as cur:
                 cur.execute("SELECT set_config('app.current_tenant', %s, true)", (tenant_id,))
@@ -33,6 +39,31 @@ class VectorRepository:
             )
             return cur.fetchone() is not None
 
+    def fetch_document_text(self, tenant_id: str, doc_id: str, max_chars: int) -> str:
+        with self._transaction(tenant_id) as cur:
+            cur.execute(
+                """
+                SELECT string_agg(content, E'\\n' ORDER BY chunk_index)
+                FROM document_chunks
+                WHERE tenant_id = %s AND document_id = %s
+                """,
+                (tenant_id, doc_id),
+            )
+            (text,) = cur.fetchone()
+            return (text or "")[:max_chars]
+
+    def save_enrichment(self, tenant_id: str, doc_id: str, enrichment: dict) -> bool:
+        with self._transaction(tenant_id) as cur:
+            cur.execute(
+                """
+                UPDATE documents
+                SET metadata = metadata || jsonb_build_object('enrichment', %s::jsonb)
+                WHERE tenant_id = %s AND id = %s
+                """,
+                (json.dumps(enrichment), tenant_id, doc_id),
+            )
+            return cur.rowcount == 1
+
     def upsert_document(
         self,
         tenant_id: str,
@@ -43,6 +74,8 @@ class VectorRepository:
         embeddings: list[list[float]],
         doc_metadata: dict,
     ) -> str:
+        from psycopg2.extras import execute_values
+
         with self._transaction(tenant_id) as cur:
             cur.execute(
                 "DELETE FROM documents WHERE tenant_id = %s AND source_uri = %s",
