@@ -156,7 +156,7 @@ make up         # Starts PostgreSQL, MinIO, Airflow, and FastAPI
 make ps         # Verify all services are healthy/running
 ```
 
-> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET` (delete it and run `make env`, or add it by hand), and `AIRFLOW_API_URL` is now the base URL without `/api/v1` (for example `http://127.0.0.1:8080`).
+> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET`, `VTX_DBT_PASSWORD`, `VTX_BI_PASSWORD`, `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` and `PGADMIN_PORT` (delete it and run `make env`, or add them by hand; `make db-migrate` then creates the `analytics` schema and the `vtx_dbt`/`vtx_bi` roles), and `AIRFLOW_API_URL` is now the base URL without `/api/v1` (for example `http://127.0.0.1:8080`).
 
 > **Upgrading from the enrichment release:** "enrichment" is now "curation". Rename `ENRICHMENT_MODEL` and `ENRICHMENT_MAX_CHARS` to `CURATION_MODEL` and `CURATION_MAX_CHARS` in your `.env` (there is no fallback to the old names). DAG ids changed: `rag_minio_pgvector_ingestion` is now `rag_document_ingestion` and `rag_document_enrichment` is now `rag_document_curation`; `rag_agent_memory_pruning` keeps its id. Old ids and their run history stay in the Airflow metadata until removed (optional): `airflow dags delete rag_minio_pgvector_ingestion` and `airflow dags delete rag_document_enrichment`. The persisted key moved from `documents.metadata->'enrichment'` to `'curation'` (see `infra/postgres/migrations/001_rename_enrichment_to_curation.sql`).
 

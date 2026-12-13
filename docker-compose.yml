@@ -15,6 +15,7 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__API__EXPOSE_CONFIG: "false"
     RAG_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; rode make env}
     MINIO_ENDPOINT: http://minio:9000
   volumes:
     - ./airflow/dags:/opt/airflow/dags
@@ -33,6 +34,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      VTX_DBT_PASSWORD: ${VTX_DBT_PASSWORD:?VTX_DBT_PASSWORD ausente; rode make env}
+      VTX_BI_PASSWORD: ${VTX_BI_PASSWORD:?VTX_BI_PASSWORD ausente; rode make env}
     command: ["postgres", "-c", "maintenance_work_mem=256MB"]
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5632}:5432"

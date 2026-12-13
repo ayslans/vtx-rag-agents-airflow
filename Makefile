@@ -25,9 +25,14 @@ help: ## Lista os comandos disponíveis
 env: ## Gera o .env local a partir do .env.example com o UID da WSL
 	@if [ ! -f .env ]; then \
 	  secret=$$(openssl rand -hex 32) && [ -n "$$secret" ] || { echo "falha ao gerar AIRFLOW_JWT_SECRET (openssl)" >&2; exit 1; }; \
+	  dbt_pw=$$(openssl rand -hex 24) && bi_pw=$$(openssl rand -hex 24) && pga_pw=$$(openssl rand -hex 24) && \
+	    [ -n "$$dbt_pw" ] && [ -n "$$bi_pw" ] && [ -n "$$pga_pw" ] || { echo "falha ao gerar senhas (openssl)" >&2; exit 1; }; \
 	  cp .env.example .env && \
 	  sed -i "s/^AIRFLOW_UID=.*/AIRFLOW_UID=$$(id -u)/" .env && \
 	  sed -i "s/^AIRFLOW_JWT_SECRET=.*/AIRFLOW_JWT_SECRET=$$secret/" .env && \
+	  sed -i "s/^VTX_DBT_PASSWORD=.*/VTX_DBT_PASSWORD=$$dbt_pw/" .env && \
+	  sed -i "s/^VTX_BI_PASSWORD=.*/VTX_BI_PASSWORD=$$bi_pw/" .env && \
+	  sed -i "s/^PGADMIN_DEFAULT_PASSWORD=.*/PGADMIN_DEFAULT_PASSWORD=$$pga_pw/" .env && \
 	  echo ".env criado com AIRFLOW_UID=$$(id -u)"; \
 	else \
 	  echo ".env já existe (nenhuma alteração feita)."; \
