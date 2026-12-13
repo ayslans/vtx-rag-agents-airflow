@@ -47,20 +47,21 @@ def wait_for_api_health(client: httpx.Client, api_url: str, timeout: int = 45) -
     raise RuntimeError(f"API did not become healthy within {timeout}s ({last_error})")
 
 
-def unpause_dag(client: httpx.Client, airflow_url: str, auth: tuple[str, str], dag_id: str) -> None:
-    resp = client.patch(
-        f"{airflow_url}/dags/{dag_id}",
-        json={"is_paused": False},
-        auth=auth,
-        timeout=15.0,
-    )
+def get_airflow_token(client: httpx.Client, airflow_url: str, user: str, password: str) -> str:
+    resp = client.post(f"{airflow_url}/auth/token", json={"username": user, "password": password}, timeout=15.0)
+    resp.raise_for_status()
+    return resp.json()["access_token"]
+
+
+def unpause_dag(client: httpx.Client, airflow_url: str, headers: dict[str, str], dag_id: str) -> None:
+    resp = client.patch(f"{airflow_url}/api/v2/dags/{dag_id}", json={"is_paused": False}, headers=headers, timeout=15.0)
     resp.raise_for_status()
 
 
 def wait_for_dag_run(
     client: httpx.Client,
     airflow_url: str,
-    auth: tuple[str, str],
+    headers: dict[str, str],
     dag_id: str,
     dag_run_id: str,
     timeout: int = 120,
@@ -68,8 +69,8 @@ def wait_for_dag_run(
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         resp = client.get(
-            f"{airflow_url}/dags/{dag_id}/dagRuns/{dag_run_id}",
-            auth=auth,
+            f"{airflow_url}/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+            headers=headers,
             timeout=15.0,
         )
         resp.raise_for_status()
@@ -81,7 +82,6 @@ def wait_for_dag_run(
             raise RuntimeError(f"DAG '{dag_id}' run '{dag_run_id}' ended in state='{state}'")
         time.sleep(2.0)
     raise TimeoutError(f"DAG '{dag_id}' run '{dag_run_id}' timed out after {timeout}s")
-
 
 def send_sse_chat(
     client: httpx.Client,
@@ -126,8 +126,9 @@ def run_e2e() -> None:
     pg_admin_pass = env.get("POSTGRES_PASSWORD", "vtx_secret_change_me")
 
     api_url = f"http://127.0.0.1:{api_port}"
-    airflow_url = f"http://127.0.0.1:{airflow_port}/api/v1"
-    airflow_auth = (env.get("AIRFLOW_WWW_USER", "admin"), env.get("AIRFLOW_WWW_PASSWORD", "admin"))
+    airflow_url = f"http://127.0.0.1:{airflow_port}"
+    airflow_user = env.get("AIRFLOW_WWW_USER", "admin")
+    airflow_pass = env.get("AIRFLOW_WWW_PASSWORD", "admin")
     admin_dsn = f"postgresql://{pg_admin_user}:{pg_admin_pass}@{pg_host}:{pg_port}/{pg_db}"
     app_dsn = f"postgresql://vtx_app:vtx_app_secret@{pg_host}:{pg_port}/{pg_db}"
 
@@ -155,7 +156,9 @@ def run_e2e() -> None:
 
         # 3. Airflow Ingestion + SHA-256 Deduplication
         log_step("3/7 Running Airflow ingestion DAG & validating SHA-256 deduplication")
-        unpause_dag(client, airflow_url, airflow_auth, "rag_minio_pgvector_ingestion")
+        token = get_airflow_token(client, airflow_url, airflow_user, airflow_pass)
+        airflow_headers = {"Authorization": f"Bearer {token}"}
+        unpause_dag(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion")
 
         trig_1 = client.post(
             f"{api_url}/v1/ingestion/trigger",
@@ -165,7 +168,7 @@ def run_e2e() -> None:
         )
         trig_1.raise_for_status()
         run_1_id = trig_1.json()["dag_run_id"]
-        wait_for_dag_run(client, airflow_url, airflow_auth, "rag_minio_pgvector_ingestion", run_1_id)
+        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion", run_1_id)
 
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM documents WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
@@ -185,7 +188,7 @@ def run_e2e() -> None:
         )
         trig_2.raise_for_status()
         run_2_id = trig_2.json()["dag_run_id"]
-        wait_for_dag_run(client, airflow_url, airflow_auth, "rag_minio_pgvector_ingestion", run_2_id)
+        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion", run_2_id)
 
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM documents WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
@@ -291,10 +294,13 @@ def run_e2e() -> None:
 
         assert before_prune > 2, f"Expected > 2 checkpoints before pruning, got {before_prune}"
 
-        unpause_dag(client, airflow_url, airflow_auth, "rag_agent_memory_pruning")
+        token = get_airflow_token(client, airflow_url, airflow_user, airflow_pass)
+        airflow_headers = {"Authorization": f"Bearer {token}"}
+        unpause_dag(client, airflow_url, airflow_headers, "rag_agent_memory_pruning")
         prune_resp = client.post(
-            f"{airflow_url}/dags/rag_agent_memory_pruning/dagRuns",
+            f"{airflow_url}/api/v2/dags/rag_agent_memory_pruning/dagRuns",
             json={
+                "logical_date": None,
                 "conf": {
                     "retention_days": 30,
                     "keep_last_n": 2,
@@ -302,12 +308,12 @@ def run_e2e() -> None:
                     "run_vacuum": True,
                 }
             },
-            auth=airflow_auth,
+            headers=airflow_headers,
             timeout=15.0,
         )
         prune_resp.raise_for_status()
         prune_run_id = prune_resp.json()["dag_run_id"]
-        wait_for_dag_run(client, airflow_url, airflow_auth, "rag_agent_memory_pruning", prune_run_id)
+        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_agent_memory_pruning", prune_run_id)
 
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute(
