@@ -67,12 +67,14 @@ END
 $$;
 
 -- Backfill a partir do estado atual, para as metricas nao comecarem vazias. Descartes anteriores
--- ao upgrade nao deixaram rastro e nao sao recuperaveis. Idempotente via ON CONFLICT DO NOTHING.
+-- ao upgrade nao deixaram rastro e nao sao recuperaveis. Idempotente: so documentos sem nenhum evento/decisao real recebem backfill
+-- (NOT EXISTS), e ON CONFLICT cobre a repeticao do proprio backfill.
 INSERT INTO ingestion_events (run_id, tenant_id, source_uri, content_hash, document_id, status, chunk_count, created_at)
 SELECT 'backfill', d.tenant_id, d.source_uri, d.content_hash, d.id, 'indexed',
        (SELECT count(*) FROM document_chunks c WHERE c.document_id = d.id AND c.tenant_id = d.tenant_id),
        d.created_at
 FROM documents d
+WHERE NOT EXISTS (SELECT 1 FROM ingestion_events e WHERE e.document_id = d.id)
 ON CONFLICT (run_id, tenant_id, source_uri) DO NOTHING;
 
 INSERT INTO curation_decisions (
@@ -93,4 +95,5 @@ SELECT 'backfill', d.tenant_id, d.id,
        NULL, d.updated_at, d.metadata->'curation'->>'model'
 FROM documents d
 WHERE d.metadata ? 'curation'
+  AND NOT EXISTS (SELECT 1 FROM curation_decisions c WHERE c.document_id = d.id)
 ON CONFLICT (run_id, document_id) DO NOTHING;
