@@ -26,6 +26,7 @@ rag_tenant_metrics = DbtDag(
     start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
+    is_paused_upon_creation=False,
     default_args={"owner": "vtx-ai", "retries": 1},
     tags=["rag", "dbt", "metrics", "vtx"],
 )

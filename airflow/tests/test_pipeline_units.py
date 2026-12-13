@@ -256,6 +256,7 @@ def test_tenant_metrics_dag_runs_dbt_locally_from_isolated_venv() -> None:
     assert kwargs["dbt_executable_path"].value == "/opt/dbt-venv/bin/dbt"
     assert kwargs["max_active_runs"].value == 1
     assert kwargs["catchup"].value is False
+    assert kwargs["is_paused_upon_creation"].value is False
     assert {"INDEXED_DOCUMENTS_ASSET", "CURATED_DOCUMENTS_ASSET"} <= names
     # Falha das metricas nao pode afetar ingestao/curadoria: nenhuma dependencia reversa.
     for dag_file in ("rag_document_ingestion_dag.py", "rag_document_curation_dag.py"):
