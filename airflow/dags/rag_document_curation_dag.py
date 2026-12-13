@@ -48,9 +48,10 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _record(decision: dict[str, Any] | None) -> None:
+def _record(decision: dict[str, Any] | None, item: dict[str, Any]) -> None:
     if decision is None:
-        logger.warning("decisao nao gravada: documento ausente na hora de publicar")
+        logger.warning("decisao nao gravada para %s do tenant %s: documento ausente na hora de publicar",
+                       item["doc_id"], item["tenant_id"])
         return
     VectorRepository(PipelineConfig.from_env().rag_db_url).record_curation_decision(decision)
 
@@ -110,7 +111,11 @@ def rag_document_curation():
         for doc in loaded:
             if not doc["text"]:
                 logger.warning("documento %s do tenant %s sem texto, descartado", doc["doc_id"], doc["tenant_id"])
-                _record(build_not_curated_decision(doc, run_id, _now()))
+                try:
+                    _record(build_not_curated_decision(doc, run_id, _now()), doc)
+                except Exception:
+                    logger.exception("falha ao gravar decisao not_curated de %s do tenant %s",
+                                     doc["doc_id"], doc["tenant_id"])
                 continue
             present.append(doc)
         return present
@@ -152,7 +157,7 @@ def rag_document_curation():
     @task(outlets=[CURATED_DOCUMENTS])
     def publish(item: dict[str, Any]) -> None:
         saved = _save(item)
-        _record(build_published_decision(item, get_current_context()["run_id"], saved, _now()))
+        _record(build_published_decision(item, get_current_context()["run_id"], saved, _now()), item)
 
     @task
     def build_requests(item: dict[str, Any]) -> dict[str, str]:
@@ -165,7 +170,7 @@ def rag_document_curation():
         saved = _save(item) if published else False
         if not published:
             logger.info("curadoria descartada para %s do tenant %s", item["doc_id"], item["tenant_id"])
-        _record(build_reviewed_decision(item, get_current_context()["run_id"], saved, hitl_output, _now()))
+        _record(build_reviewed_decision(item, get_current_context()["run_id"], saved, hitl_output, _now()), item)
 
     docs = collect_documents()
     loaded = load_text.expand(doc=docs)
