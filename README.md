@@ -2,11 +2,31 @@
 
 [![CI](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ayslans/vtx-rag-agents-airflow/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
+
+**API e agente**
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Async%20%2B%20SSE-009688?logo=fastapi&logoColor=white)
+![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?logo=pydantic&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-AsyncPostgresSaver-1C3C3C?logo=langchain&logoColor=white)
+![OpenAI](https://img.shields.io/badge/OpenAI-Embeddings%20%2B%20LLM-412991?logo=openai&logoColor=white)
+
+**Pipeline e métricas**
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4.1-017CEE?logo=apacheairflow&logoColor=white)
+![Astronomer Cosmos](https://img.shields.io/badge/Astronomer%20Cosmos-1.16.0-6B4FBB)
+![dbt](https://img.shields.io/badge/dbt--core-1.12.8-FF694B?logo=dbt&logoColor=white)
+![PyMuPDF](https://img.shields.io/badge/PyMuPDF-1.25.3-00A3E0)
+
+**Dados e armazenamento**
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL%2016-pgvector%20%2B%20RLS-4169E1?logo=postgresql&logoColor=white)
-![LangGraph](https://img.shields.io/badge/LangGraph-AsyncPostgresSaver-1C3C3C)
+![MinIO](https://img.shields.io/badge/MinIO-S3%20compatible-C72E49?logo=minio&logoColor=white)
+![pgAdmin](https://img.shields.io/badge/pgAdmin%204-9.20.0-336791?logo=postgresql&logoColor=white)
+
+**Infraestrutura e qualidade**
+![Docker Compose](https://img.shields.io/badge/Docker%20Compose-local%20stack-2496ED?logo=docker&logoColor=white)
+![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CI-2088FF?logo=githubactions&logoColor=white)
+![Dependabot](https://img.shields.io/badge/Dependabot-weekly-025E8C?logo=dependabot&logoColor=white)
+![Ruff](https://img.shields.io/badge/Ruff-0.8.6-D7FF64?logo=ruff&logoColor=black)
+![Pytest](https://img.shields.io/badge/Pytest-unit%20%2B%20E2E-0A9EDC?logo=pytest&logoColor=white)
 
 Production-oriented reference architecture combining **Apache Airflow**, **PostgreSQL (`pgvector`)**, **MinIO (S3)**, **LangGraph**, and **FastAPI** to separate **resilient offline ingestion & maintenance** from **low-latency online multi-tenant agent inference**.
 
