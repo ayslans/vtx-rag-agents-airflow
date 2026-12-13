@@ -1,10 +1,15 @@
 from types import SimpleNamespace
 
+import pytest
+
 from rag_pipeline.enrichment import (
     DocumentSummary,
     DocumentTopics,
     EnrichmentAgents,
+    QualityReview,
     build_indexed_event,
+    build_review_request,
+    documents_from_conf,
     flatten_asset_extras,
     is_publish_decision,
     merge_enrichment,
@@ -111,6 +116,42 @@ def test_flatten_asset_extras_dedupes_across_events():
 def test_partition_by_review():
     items = [{"doc_id": "a", "needs_review": False}, {"doc_id": "b", "needs_review": True}]
     assert partition_by_review(items) == {"auto": [items[0]], "review": [items[1]]}
+
+
+def test_real_path_refusal_raises_clear_error():
+    a = EnrichmentAgents(api_key="sk-real", model="m", client=_FakeOpenAI(parsed=None))
+    with pytest.raises(ValueError, match="resposta do modelo sem saida estruturada"):
+        a.summarize("texto qualquer")
+
+
+def test_real_review_keeps_regex_pii_floor():
+    fake = _FakeOpenAI(parsed=QualityReview(contains_pii=False, confidence=1.0, notes="ok"))
+    a = EnrichmentAgents(api_key="sk-real", model="m", client=fake)
+    out = a.review("contato: ana@exemplo.com")
+    assert out.contains_pii is True and out.confidence == 1.0
+
+
+def test_build_review_request_carries_document_context():
+    item = {
+        "tenant_id": "tenant_alpha",
+        "doc_id": "doc-1",
+        "enrichment": {
+            "summary": "resumo curto",
+            "topics": ["airflow", "pgvector"],
+            "review": {"contains_pii": True, "confidence": 0.4, "notes": "email"},
+        },
+    }
+    req = build_review_request(item)
+    assert "tenant_alpha" in req["subject"] and "doc-1" in req["subject"]
+    for value in ("tenant_alpha", "doc-1", "resumo curto", "airflow, pgvector"):
+        assert value in req["body"]
+
+
+def test_documents_from_conf_flattens_manual_backfill():
+    conf = {"documents": [{"tenant_id": "t", "doc_id": "d1"}, {"tenant_id": "t", "doc_id": "d1"}], "mock": True}
+    assert documents_from_conf(conf) == [{"tenant_id": "t", "doc_id": "d1", "mock": True}]
+    assert documents_from_conf({}) == []
+    assert documents_from_conf(None) == []
 
 
 def test_is_publish_decision_defaults_to_discard():

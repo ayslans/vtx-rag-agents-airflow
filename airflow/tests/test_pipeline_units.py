@@ -1,8 +1,11 @@
+import ast
 import json
 import math
+from pathlib import Path
 from typing import Any
 
 import pymupdf
+import pytest
 
 from rag_pipeline.chunking import chunk_document, compute_sha256
 from rag_pipeline.embeddings import BatchEmbedder
@@ -134,3 +137,30 @@ def test_batch_embedder_mock_returns_unit_normalized_vectors() -> None:
 
     norm = math.sqrt(sum(x * x for x in vecs[0]))
     assert math.isclose(norm, 1.0, rel_tol=1e-6)
+
+
+DAGS_DIR = Path(__file__).resolve().parents[1] / "dags"
+
+
+def _trigger_rule(dag_file: str, task_name: str) -> str | None:
+    tree = ast.parse((DAGS_DIR / dag_file).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == task_name)
+    for deco in fn.decorator_list:
+        for kw in getattr(deco, "keywords", []):
+            if kw.arg == "trigger_rule":
+                return kw.value.value
+    return None
+
+
+# Verificado no Airflow 3.4.1: o reduce recebe so os indices que deram certo e vira upstream_failed se nenhum deu.
+@pytest.mark.parametrize(
+    ("dag_file", "task_name"),
+    [
+        ("rag_ingestion_dag.py", "summarize_run"),
+        ("rag_enrichment_dag.py", "keep_with_text"),
+        ("rag_enrichment_dag.py", "auto_items"),
+        ("rag_enrichment_dag.py", "review_items"),
+    ],
+)
+def test_reduce_tasks_tolerate_partial_mapped_failure(dag_file: str, task_name: str) -> None:
+    assert _trigger_rule(dag_file, task_name) == "all_done_min_one_success"

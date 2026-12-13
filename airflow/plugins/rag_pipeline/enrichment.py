@@ -80,11 +80,13 @@ class EnrichmentAgents:
     def review(self, text: str) -> QualityReview:
         if not text.strip():
             return QualityReview(contains_pii=False, confidence=0.0, notes="")
+        pii = bool(_EMAIL.search(text) or _CPF.search(text))
         if self._mock:
-            pii = bool(_EMAIL.search(text) or _CPF.search(text))
             notes = "possivel dado pessoal detectado" if pii else "nenhum dado pessoal detectado"
             return QualityReview(contains_pii=pii, confidence=MOCK_CONFIDENCE, notes=notes)
-        return self._ask(REVIEW_PROMPT, text, QualityReview)
+        parsed = self._ask(REVIEW_PROMPT, text, QualityReview)
+        # O regex e um piso: o LLM pode deixar passar e-mail ou CPF, nunca o contrario.
+        return parsed.model_copy(update={"contains_pii": parsed.contains_pii or pii})
 
     def _ask(self, system: str, text: str, model_cls: type[BaseModel]) -> Any:
         resp = self._client.chat.completions.parse(
@@ -95,7 +97,10 @@ class EnrichmentAgents:
             ],
             response_format=model_cls,
         )
-        return resp.choices[0].message.parsed
+        parsed = resp.choices[0].message.parsed
+        if parsed is None:
+            raise ValueError("resposta do modelo sem saida estruturada")
+        return parsed
 
 
 def needs_human_review(review: dict) -> bool:
@@ -139,6 +144,10 @@ def flatten_asset_extras(extras: list[dict]) -> list[dict]:
             seen.add(key)
             items.append({**doc, "mock": extra.get("mock", False)})
     return items
+
+
+def documents_from_conf(conf: dict | None) -> list[dict]:
+    return flatten_asset_extras([conf or {}])
 
 
 def partition_by_review(items: list[dict]) -> dict:

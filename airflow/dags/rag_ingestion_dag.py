@@ -116,7 +116,8 @@ def rag_minio_pgvector_ingestion():
             "chunks": len(chunks),
         }
 
-    @task(outlets=[INDEXED_DOCUMENTS])
+    # Indices que falharam chegam ausentes; sem nenhum sucesso a task vira upstream_failed e nao emite o asset.
+    @task(outlets=[INDEXED_DOCUMENTS], trigger_rule="all_done_min_one_success")
     def summarize_run(results: list[dict[str, Any]]) -> dict[str, int]:
         ctx = get_current_context()
         ctx["outlet_events"][INDEXED_DOCUMENTS].extra = build_indexed_event(

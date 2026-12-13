@@ -9,6 +9,7 @@ from rag_pipeline.config import INDEXED_DOCUMENTS_ASSET, PipelineConfig
 from rag_pipeline.enrichment import (
     EnrichmentAgents,
     build_review_request,
+    documents_from_conf,
     flatten_asset_extras,
     is_publish_decision,
     merge_enrichment,
@@ -54,8 +55,10 @@ def _save(item: dict[str, Any]) -> None:
 def rag_document_enrichment():
     @task
     def collect_documents() -> list[dict[str, Any]]:
-        events = get_current_context()["triggering_asset_events"][INDEXED_DOCUMENTS]
-        docs = flatten_asset_extras([e.extra for e in events])
+        ctx = get_current_context()
+        events = ctx["triggering_asset_events"].get(INDEXED_DOCUMENTS, [])
+        # Run manual (backfill) nao tem evento de asset; o payload vem em dag_run.conf no mesmo formato.
+        docs = flatten_asset_extras([e.extra for e in events]) if events else documents_from_conf(ctx["dag_run"].conf)
         logger.info("%d documento(s) para enriquecer", len(docs))
         return docs
 
@@ -67,7 +70,9 @@ def rag_document_enrichment():
         )
         return {**doc, "text": text}
 
-    @task
+    # Reduces abaixo: indices que falharam chegam ausentes (verificado no 3.4.1); sem sucesso vira upstream_failed.
+    # merge fica com all_success de proposito: o zip desalinharia documentos se um indice faltasse.
+    @task(trigger_rule="all_done_min_one_success")
     def keep_with_text(loaded: list[dict[str, Any]]) -> list[dict[str, Any]]:
         present = []
         for doc in loaded:
@@ -97,13 +102,13 @@ def rag_document_enrichment():
         return merge_enrichment(doc, summary, topics, quality, label)
 
     # Airflow 3 nao mapeia sobre chaves de multiple_outputs; cada lado da particao vira uma task.
-    @task
+    @task(trigger_rule="all_done_min_one_success")
     def auto_items(merged: list[dict[str, Any]]) -> list[dict[str, Any]]:
         items = partition_by_review(list(merged))["auto"]
         logger.info("%d documento(s) para publicacao direta", len(items))
         return items
 
-    @task
+    @task(trigger_rule="all_done_min_one_success")
     def review_items(merged: list[dict[str, Any]]) -> list[dict[str, Any]]:
         items = partition_by_review(list(merged))["review"]
         logger.info("%d documento(s) para revisao humana", len(items))
