@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     airflow_api_url: str = "http://airflow-apiserver:8080"
     airflow_www_user: str = "admin"
     airflow_www_password: str = "admin"
-    airflow_dag_id: str = "rag_minio_pgvector_ingestion"
+    airflow_dag_id: str = "rag_document_ingestion"
 
     openai_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"

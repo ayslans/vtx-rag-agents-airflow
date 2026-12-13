@@ -6,8 +6,8 @@ from airflow.sdk import Asset, Param, dag, get_current_context, task
 
 from rag_pipeline.chunking import chunk_document, compute_sha256
 from rag_pipeline.config import INDEXED_DOCUMENTS_ASSET, PipelineConfig
+from rag_pipeline.curation import build_indexed_event
 from rag_pipeline.embeddings import BatchEmbedder
-from rag_pipeline.enrichment import build_indexed_event
 from rag_pipeline.repository import VectorRepository
 from rag_pipeline.storage import MinIOStorage
 
@@ -17,7 +17,7 @@ INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
 
 
 @dag(
-    dag_id="rag_minio_pgvector_ingestion",
+    dag_id="rag_document_ingestion",
     description="Ingest documents from MinIO, deduplicate via SHA-256, embed in batches, and upsert into pgvector.",
     start_date=datetime(2026, 1, 1, tzinfo=UTC),
     schedule=None,
@@ -35,7 +35,7 @@ INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
         "max_retry_delay": timedelta(minutes=5),
     },
 )
-def rag_minio_pgvector_ingestion():
+def rag_document_ingestion():
     @task
     def discover_documents() -> list[dict[str, Any]]:
         ctx = get_current_context()
@@ -130,4 +130,4 @@ def rag_minio_pgvector_ingestion():
     summarize_run(results)
 
 
-rag_minio_pgvector_ingestion()
+rag_document_ingestion()

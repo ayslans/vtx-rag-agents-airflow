@@ -70,20 +70,20 @@ def test_fetch_document_text_returns_empty_when_document_missing() -> None:
     assert _repo(cursor).fetch_document_text("tenant_a", "gone", max_chars=100) == ""
 
 
-def test_save_enrichment_merges_jsonb_scoped_by_tenant() -> None:
+def test_save_curation_merges_jsonb_scoped_by_tenant() -> None:
     cursor = _FakeCursor(rowcount=1)
 
-    assert _repo(cursor).save_enrichment("tenant_a", "doc-1", {"summary": "s"}) is True
+    assert _repo(cursor).save_curation("tenant_a", "doc-1", {"summary": "s"}) is True
 
     sql, params = cursor.executed[-1]
-    assert "metadata || jsonb_build_object('enrichment'" in sql and "tenant_id = %s" in sql
+    assert "metadata || jsonb_build_object('curation'" in sql and "tenant_id = %s" in sql
     assert json.loads(params[0]) == {"summary": "s"} and params[1:] == ("tenant_a", "doc-1")
 
 
-def test_save_enrichment_returns_false_when_no_row_matches() -> None:
+def test_save_curation_returns_false_when_no_row_matches() -> None:
     cursor = _FakeCursor(rowcount=0)
 
-    assert _repo(cursor).save_enrichment("tenant_b", "doc-of-tenant-a", {}) is False
+    assert _repo(cursor).save_curation("tenant_b", "doc-of-tenant-a", {}) is False
 
 
 def _make_pdf(pages: list[str]) -> bytes:
@@ -170,10 +170,10 @@ def _trigger_rule(dag_file: str, task_name: str) -> str | None:
 @pytest.mark.parametrize(
     ("dag_file", "task_name"),
     [
-        ("rag_ingestion_dag.py", "summarize_run"),
-        ("rag_enrichment_dag.py", "keep_with_text"),
-        ("rag_enrichment_dag.py", "auto_items"),
-        ("rag_enrichment_dag.py", "review_items"),
+        ("rag_document_ingestion_dag.py", "summarize_run"),
+        ("rag_document_curation_dag.py", "keep_with_text"),
+        ("rag_document_curation_dag.py", "auto_items"),
+        ("rag_document_curation_dag.py", "review_items"),
     ],
 )
 def test_reduce_tasks_tolerate_partial_mapped_failure(dag_file: str, task_name: str) -> None:

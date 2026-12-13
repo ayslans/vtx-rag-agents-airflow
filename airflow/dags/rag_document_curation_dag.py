@@ -7,16 +7,16 @@ from airflow.providers.standard.operators.hitl import HITLOperator
 from airflow.sdk import Asset, dag, get_current_context, task
 
 from rag_pipeline.config import INDEXED_DOCUMENTS_ASSET, PipelineConfig
-from rag_pipeline.enrichment import (
+from rag_pipeline.curation import (
     REVIEW_FALLBACK,
     SUMMARY_FALLBACK,
     TOPICS_FALLBACK,
-    EnrichmentAgents,
+    CurationAgents,
     build_review_request,
     documents_from_conf,
     flatten_asset_extras,
     is_publish_decision,
-    merge_enrichment,
+    merge_curation,
     partition_by_review,
     run_agent,
 )
@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
 
 
-def _agents(cfg: PipelineConfig) -> EnrichmentAgents:
-    return EnrichmentAgents(cfg.openai_api_key, cfg.enrichment_model, cfg.enrichment_max_chars)
+def _agents(cfg: PipelineConfig) -> CurationAgents:
+    return CurationAgents(cfg.openai_api_key, cfg.curation_model, cfg.curation_max_chars)
 
 
 def _run(doc: dict[str, Any], agent: str, call: Callable[[], Any], fallback: dict[str, Any]) -> dict[str, Any]:
@@ -43,15 +43,15 @@ def _run(doc: dict[str, Any], agent: str, call: Callable[[], Any], fallback: dic
 def _save(item: dict[str, Any]) -> None:
     cfg = PipelineConfig.from_env()
     tenant_id, doc_id = item["tenant_id"], item["doc_id"]
-    if not VectorRepository(cfg.rag_db_url).save_enrichment(tenant_id, doc_id, item["enrichment"]):
-        logger.warning("documento %s do tenant %s nao encontrado, enriquecimento ignorado", doc_id, tenant_id)
+    if not VectorRepository(cfg.rag_db_url).save_curation(tenant_id, doc_id, item["curation"]):
+        logger.warning("documento %s do tenant %s nao encontrado, curadoria ignorado", doc_id, tenant_id)
         return
-    logger.info("enriquecimento gravado para %s do tenant %s", doc_id, tenant_id)
+    logger.info("curadoria gravado para %s do tenant %s", doc_id, tenant_id)
 
 
 @dag(
-    dag_id="rag_document_enrichment",
-    description="Enrich indexed documents with summary, topics and review agents; flagged ones need human approval.",
+    dag_id="rag_document_curation",
+    description="Curate indexed documents with summary, topics and review agents; flagged ones need human approval.",
     start_date=datetime(2026, 1, 1, tzinfo=UTC),
     schedule=[INDEXED_DOCUMENTS],
     is_paused_upon_creation=False,
@@ -66,21 +66,21 @@ def _save(item: dict[str, Any]) -> None:
         "max_retry_delay": timedelta(minutes=5),
     },
 )
-def rag_document_enrichment():
+def rag_document_curation():
     @task
     def collect_documents() -> list[dict[str, Any]]:
         ctx = get_current_context()
         events = ctx["triggering_asset_events"].get(INDEXED_DOCUMENTS, [])
         # Run manual (backfill) nao tem evento de asset; o payload vem em dag_run.conf no mesmo formato.
         docs = flatten_asset_extras([e.extra for e in events]) if events else documents_from_conf(ctx["dag_run"].conf)
-        logger.info("%d documento(s) para enriquecer", len(docs))
+        logger.info("%d documento(s) para curar", len(docs))
         return docs
 
     @task(max_active_tis_per_dag=4)
     def load_text(doc: dict[str, Any]) -> dict[str, Any]:
         cfg = PipelineConfig.from_env()
         text = VectorRepository(cfg.rag_db_url).fetch_document_text(
-            doc["tenant_id"], doc["doc_id"], cfg.enrichment_max_chars
+            doc["tenant_id"], doc["doc_id"], cfg.curation_max_chars
         )
         return {**doc, "text": text}
 
@@ -115,7 +115,7 @@ def rag_document_enrichment():
     @task
     def merge(parts: tuple) -> dict[str, Any]:
         doc, summary, topics, quality = parts
-        return merge_enrichment(doc, summary, topics, quality, PipelineConfig.from_env().enrichment_model)
+        return merge_curation(doc, summary, topics, quality, PipelineConfig.from_env().curation_model)
 
     # Airflow 3 nao mapeia sobre chaves de multiple_outputs; cada lado da particao vira uma task.
     @task(trigger_rule="all_done_min_one_success")
@@ -142,7 +142,7 @@ def rag_document_enrichment():
     def publish_reviewed(pair: tuple) -> None:
         item, decision = pair
         if not is_publish_decision(decision):
-            logger.info("enriquecimento descartado para %s do tenant %s", item["doc_id"], item["tenant_id"])
+            logger.info("curadoria descartado para %s do tenant %s", item["doc_id"], item["tenant_id"])
             return
         _save(item)
 
@@ -165,4 +165,4 @@ def rag_document_enrichment():
     publish_reviewed.expand(pair=flagged.zip(human_review.output))
 
 
-rag_document_enrichment()
+rag_document_curation()

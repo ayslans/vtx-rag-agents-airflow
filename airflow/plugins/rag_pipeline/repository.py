@@ -52,15 +52,15 @@ class VectorRepository:
             (text,) = cur.fetchone()
             return (text or "")[:max_chars]
 
-    def save_enrichment(self, tenant_id: str, doc_id: str, enrichment: dict) -> bool:
+    def save_curation(self, tenant_id: str, doc_id: str, curation: dict) -> bool:
         with self._transaction(tenant_id) as cur:
             cur.execute(
                 """
                 UPDATE documents
-                SET metadata = metadata || jsonb_build_object('enrichment', %s::jsonb)
+                SET metadata = metadata || jsonb_build_object('curation', %s::jsonb)
                 WHERE tenant_id = %s AND id = %s
                 """,
-                (json.dumps(enrichment), tenant_id, doc_id),
+                (json.dumps(curation), tenant_id, doc_id),
             )
             return cur.rowcount == 1
 

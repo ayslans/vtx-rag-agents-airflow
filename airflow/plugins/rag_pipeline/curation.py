@@ -43,7 +43,7 @@ class QualityReview(BaseModel):
     notes: str
 
 
-class EnrichmentAgents:
+class CurationAgents:
     def __init__(
         self,
         api_key: str,
@@ -108,7 +108,7 @@ def needs_human_review(review: dict) -> bool:
     return bool(review["contains_pii"]) or review["confidence"] < MIN_CONFIDENCE
 
 
-def merge_enrichment(doc: dict, summary: dict, topics: dict, review: dict, model_label: str) -> dict:
+def merge_curation(doc: dict, summary: dict, topics: dict, review: dict, model_label: str) -> dict:
     errors = [f"falha do agente: {p['error']}" for p in (summary, topics, review) if p.get("error")]
     normalized = {
         "contains_pii": bool(review["contains_pii"]),
@@ -119,7 +119,7 @@ def merge_enrichment(doc: dict, summary: dict, topics: dict, review: dict, model
         "tenant_id": doc["tenant_id"],
         "doc_id": doc["doc_id"],
         "needs_review": needs_human_review(normalized) or bool(errors),
-        "enrichment": {
+        "curation": {
             "summary": summary["summary"][:SUMMARY_MAX_CHARS],
             "topics": topics["topics"][:MAX_TOPICS],
             "review": normalized,
@@ -160,7 +160,7 @@ def partition_by_review(items: list[dict]) -> dict:
 
 
 def build_review_request(item: dict) -> dict:
-    e = item["enrichment"]
+    e = item["curation"]
     return {
         "subject": f"Revisar documento {item['doc_id']} do tenant {item['tenant_id']}",
         "body": (

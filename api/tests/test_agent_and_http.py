@@ -39,7 +39,7 @@ class _FakeAirflow:
     async def trigger_ingestion(self, tenant_id: str) -> dict[str, Any]:
         self.triggered_tenants.append(tenant_id)
         return {
-            "dag_id": "rag_minio_pgvector_ingestion",
+            "dag_id": "rag_document_ingestion",
             "dag_run_id": f"manual__{tenant_id}",
             "state": "queued",
         }

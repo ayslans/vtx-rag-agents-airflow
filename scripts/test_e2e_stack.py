@@ -86,7 +86,7 @@ def wait_for_dag_run(
 def count_pending_reviews(client: httpx.Client, airflow_url: str, headers: dict[str, str]) -> int:
     # O HITLOperator fica deferred enquanto aguarda resposta humana.
     resp = client.get(
-        f"{airflow_url}/api/v2/dags/rag_document_enrichment/dagRuns/~/taskInstances",
+        f"{airflow_url}/api/v2/dags/rag_document_curation/dagRuns/~/taskInstances",
         params={"state": "deferred", "limit": 100},
         headers=headers,
         timeout=15.0,
@@ -173,12 +173,12 @@ def run_e2e() -> None:
         log_step("3/8 Running Airflow ingestion DAG & validating SHA-256 deduplication")
         token = get_airflow_token(client, airflow_url, airflow_user, airflow_pass)
         airflow_headers = {"Authorization": f"Bearer {token}"}
-        unpause_dag(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion")
+        unpause_dag(client, airflow_url, airflow_headers, "rag_document_ingestion")
 
         trig_1 = client.post(f"{api_url}/v1/ingestion/trigger", headers={"X-Tenant-ID": "all"}, timeout=15.0)
         trig_1.raise_for_status()
         run_1_id = trig_1.json()["dag_run_id"]
-        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion", run_1_id)
+        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_document_ingestion", run_1_id)
 
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM documents WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
@@ -188,7 +188,7 @@ def run_e2e() -> None:
             cur.execute("SELECT id FROM documents WHERE status = 'indexed'")
             indexed_ids = [row[0] for row in cur.fetchall()]
         indexed_after_first = len(indexed_ids)
-        assert indexed_after_first > 0, "No indexed documents after run 1; enrichment check would pass vacuously"
+        assert indexed_after_first > 0, "No indexed documents after run 1; curation check would pass vacuously"
 
         assert docs_after_first >= 2, f"Expected >= 2 documents, got {docs_after_first}"
         assert chunks_after_first >= 3, f"Expected >= 3 chunks, got {chunks_after_first}"
@@ -197,7 +197,7 @@ def run_e2e() -> None:
         trig_2 = client.post(f"{api_url}/v1/ingestion/trigger", headers={"X-Tenant-ID": "all"}, timeout=15.0)
         trig_2.raise_for_status()
         run_2_id = trig_2.json()["dag_run_id"]
-        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion", run_2_id)
+        wait_for_dag_run(client, airflow_url, airflow_headers, "rag_document_ingestion", run_2_id)
 
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM documents WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
@@ -344,30 +344,30 @@ def run_e2e() -> None:
             f"Pruning compacted checkpoints ({before_prune} -> {after_prune}) and preserved full thread history"
         )
 
-        # 8. Multi-agent enrichment DAG (triggered by the ingestion Asset)
-        log_step("8/8 Validating multi-agent enrichment")
-        enrich_url = f"{airflow_url}/api/v2/dags/rag_document_enrichment"
-        dag_resp = client.get(enrich_url, headers=airflow_headers, timeout=15.0)
+        # 8. Multi-agent curation DAG (triggered by the ingestion Asset)
+        log_step("8/8 Validating multi-agent curation")
+        curation_url = f"{airflow_url}/api/v2/dags/rag_document_curation"
+        dag_resp = client.get(curation_url, headers=airflow_headers, timeout=15.0)
         dag_resp.raise_for_status()
-        assert dag_resp.json()["is_paused"] is False, "enrichment DAG is paused; Asset events would not trigger it"
+        assert dag_resp.json()["is_paused"] is False, "curation DAG is paused; Asset events would not trigger it"
 
         # Com LLM real o revisor pode sinalizar documentos (PII ou baixa confianca): eles param no HITL.
         deadline = time.monotonic() + 180
-        enriched = pending = 0
+        curated = pending = 0
         while time.monotonic() < deadline:
             with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
                 cur.execute(
-                    "SELECT COUNT(*) FROM documents WHERE id = ANY(%s) AND metadata ? 'enrichment'", (indexed_ids,)
+                    "SELECT COUNT(*) FROM documents WHERE id = ANY(%s) AND metadata ? 'curation'", (indexed_ids,)
                 )
-                enriched = int(cur.fetchone()[0])
+                curated = int(cur.fetchone()[0])
             pending = count_pending_reviews(client, airflow_url, airflow_headers)
-            if enriched + pending >= indexed_after_first:
+            if curated + pending >= indexed_after_first:
                 break
             time.sleep(3.0)
-        assert enriched + pending >= indexed_after_first, (
-            f"Expected {indexed_after_first} docs enriched or awaiting review, got {enriched} + {pending}"
+        assert curated + pending >= indexed_after_first, (
+            f"Expected {indexed_after_first} docs curated or awaiting review, got {curated} + {pending}"
         )
-        log_pass(f"Enrichment DAG active: {enriched} enriched, {pending} awaiting human review")
+        log_pass(f"Curation DAG active: {curated} curated, {pending} awaiting human review")
 
     print("\nALL 8 E2E CHECKS PASSED!")
 

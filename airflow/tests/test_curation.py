@@ -2,20 +2,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from rag_pipeline.enrichment import (
+from rag_pipeline.curation import (
     REVIEW_FALLBACK,
     SUMMARY_FALLBACK,
     TOPICS_FALLBACK,
+    CurationAgents,
     DocumentSummary,
     DocumentTopics,
-    EnrichmentAgents,
     QualityReview,
     build_indexed_event,
     build_review_request,
     documents_from_conf,
     flatten_asset_extras,
     is_publish_decision,
-    merge_enrichment,
+    merge_curation,
     needs_human_review,
     partition_by_review,
     run_agent,
@@ -36,12 +36,12 @@ class _FakeOpenAI:
 @pytest.mark.parametrize("key", ["", "sk-proj-replace-me"])
 def test_agents_refuse_missing_or_placeholder_key(key):
     with pytest.raises(ValueError, match="OPENAI_API_KEY"):
-        EnrichmentAgents(api_key=key, model="m")
+        CurationAgents(api_key=key, model="m")
 
 
 def test_empty_text_never_calls_llm():
     fake = _FakeOpenAI(parsed=DocumentSummary(summary="x"))
-    a = EnrichmentAgents(api_key="sk-real", model="m", client=fake)
+    a = CurationAgents(api_key="sk-real", model="m", client=fake)
     assert a.summarize("").summary == ""
     assert a.classify("").topics == []
     assert a.review("").confidence == 0.0
@@ -50,7 +50,7 @@ def test_empty_text_never_calls_llm():
 
 def test_real_path_truncates_text_and_requests_structured_output():
     fake = _FakeOpenAI(parsed=DocumentTopics(topics=["a"]))
-    a = EnrichmentAgents(api_key="sk-real", model="gpt-x", max_chars=10, client=fake)
+    a = CurationAgents(api_key="sk-real", model="gpt-x", max_chars=10, client=fake)
     a.classify("0123456789ABCDEF")
     call = fake.calls[0]
     assert call["model"] == "gpt-x"
@@ -66,16 +66,16 @@ def test_needs_human_review_thresholds():
 
 
 def test_merge_normalizes_llm_output():
-    out = merge_enrichment(
+    out = merge_curation(
         {"tenant_id": "t", "doc_id": "d"},
         {"summary": "s" * 500},
         {"topics": list("abcdefg")},
         {"contains_pii": False, "confidence": 1.7, "notes": ""},
         "gpt-x",
     )
-    assert len(out["enrichment"]["summary"]) == 280
-    assert out["enrichment"]["topics"] == list("abcde")
-    assert out["enrichment"]["review"]["confidence"] == 1.0
+    assert len(out["curation"]["summary"]) == 280
+    assert out["curation"]["topics"] == list("abcde")
+    assert out["curation"]["review"]["confidence"] == 1.0
     assert out["needs_review"] is False and out["tenant_id"] == "t" and out["doc_id"] == "d"
 
 
@@ -99,7 +99,7 @@ def test_run_agent_falls_back_on_last_attempt():
 
 
 def test_merge_sends_failed_agent_to_human_review():
-    out = merge_enrichment(
+    out = merge_curation(
         {"tenant_id": "t", "doc_id": "d"},
         {**SUMMARY_FALLBACK, "error": "RuntimeError: rate limit"},
         {"topics": ["a"]},
@@ -107,7 +107,7 @@ def test_merge_sends_failed_agent_to_human_review():
         "gpt-x",
     )
     assert out["needs_review"] is True
-    assert "falha do agente: RuntimeError: rate limit" in out["enrichment"]["review"]["notes"]
+    assert "falha do agente: RuntimeError: rate limit" in out["curation"]["review"]["notes"]
 
 
 def test_build_indexed_event_keeps_only_indexed():
@@ -132,14 +132,14 @@ def test_partition_by_review():
 
 
 def test_real_path_refusal_raises_clear_error():
-    a = EnrichmentAgents(api_key="sk-real", model="m", client=_FakeOpenAI(parsed=None))
+    a = CurationAgents(api_key="sk-real", model="m", client=_FakeOpenAI(parsed=None))
     with pytest.raises(ValueError, match="resposta do modelo sem saida estruturada"):
         a.summarize("texto qualquer")
 
 
 def test_real_review_keeps_regex_pii_floor():
     fake = _FakeOpenAI(parsed=QualityReview(contains_pii=False, confidence=1.0, notes="ok"))
-    a = EnrichmentAgents(api_key="sk-real", model="m", client=fake)
+    a = CurationAgents(api_key="sk-real", model="m", client=fake)
     out = a.review("contato: ana@exemplo.com")
     assert out.contains_pii is True and out.confidence == 1.0
 
@@ -148,7 +148,7 @@ def test_build_review_request_carries_document_context():
     item = {
         "tenant_id": "tenant_alpha",
         "doc_id": "doc-1",
-        "enrichment": {
+        "curation": {
             "summary": "resumo curto",
             "topics": ["airflow", "pgvector"],
             "review": {"contains_pii": True, "confidence": 0.4, "notes": "email"},
