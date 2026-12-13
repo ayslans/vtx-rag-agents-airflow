@@ -5,7 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_database_url: str = "postgresql://vtx_app:vtx_app_secret@postgres:5432/vtx_rag"
-    airflow_api_url: str = "http://airflow-webserver:8080/api/v1"
+    airflow_api_url: str = "http://airflow-apiserver:8080"
     airflow_www_user: str = "admin"
     airflow_www_password: str = "admin"
     airflow_dag_id: str = "rag_minio_pgvector_ingestion"

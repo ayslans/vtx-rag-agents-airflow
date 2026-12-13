@@ -139,6 +139,28 @@ async def test_http_search_requires_tenant_header(override_agent_service: RagAge
     assert "X-Tenant-ID" in resp.json()["detail"]
 
 
+class _UnreachableAirflow:
+    async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]:
+        raise httpx.ConnectError("down")
+
+
+async def test_ingestion_trigger_returns_502_when_airflow_unreachable() -> None:
+    previous = getattr(app.state, "airflow", None)
+    app.state.airflow = _UnreachableAirflow()
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/v1/ingestion/trigger",
+                headers={"X-Tenant-ID": "tenant_alpha"},
+                json={"mock_embeddings": True},
+            )
+    finally:
+        app.state.airflow = previous
+
+    assert resp.status_code == 502
+
+
 async def test_http_search_chat_and_thread_history_endpoints(
     override_agent_service: RagAgentService,
 ) -> None:

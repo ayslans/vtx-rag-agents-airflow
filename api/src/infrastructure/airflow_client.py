@@ -14,13 +14,21 @@ class AirflowRestClient:
     ) -> None:
         self._http = http_client
         self._api_url = api_url.rstrip("/")
-        self._auth = (username, password)
+        self._credentials = {"username": username, "password": password}
         self._dag_id = dag_id
 
+    async def _get_token(self) -> str:
+        resp = await self._http.post(f"{self._api_url}/auth/token", json=self._credentials, timeout=15.0)
+        resp.raise_for_status()
+        return resp.json()["access_token"]
+
     async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]:
-        url = f"{self._api_url}/dags/{self._dag_id}/dagRuns"
-        payload = {"conf": {"tenant_id": tenant_id, "mock_embeddings": mock_embeddings}}
-        resp = await self._http.post(url, json=payload, auth=self._auth, timeout=15.0)
+        token = await self._get_token()
+        url = f"{self._api_url}/api/v2/dags/{self._dag_id}/dagRuns"
+        payload = {"logical_date": None, "conf": {"tenant_id": tenant_id, "mock_embeddings": mock_embeddings}}
+        resp = await self._http.post(
+            url, json=payload, headers={"Authorization": f"Bearer {token}"}, timeout=15.0
+        )
         resp.raise_for_status()
         data = resp.json()
         return {
