@@ -175,8 +175,9 @@ def run_e2e() -> None:
             docs_after_first = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM document_chunks WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
             chunks_after_first = int(cur.fetchone()[0])
-            cur.execute("SELECT COUNT(*) FROM documents WHERE status = 'indexed'")
-            indexed_after_first = int(cur.fetchone()[0])
+            cur.execute("SELECT id FROM documents WHERE status = 'indexed'")
+            indexed_ids = [row[0] for row in cur.fetchall()]
+        indexed_after_first = len(indexed_ids)
         assert indexed_after_first > 0, "No indexed documents after run 1; enrichment check would pass vacuously"
 
         assert docs_after_first >= 2, f"Expected >= 2 documents, got {docs_after_first}"
@@ -349,7 +350,9 @@ def run_e2e() -> None:
         enriched = 0
         while time.monotonic() < deadline:
             with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM documents WHERE metadata ? 'enrichment'")
+                cur.execute(
+                    "SELECT COUNT(*) FROM documents WHERE id = ANY(%s) AND metadata ? 'enrichment'", (indexed_ids,)
+                )
                 enriched = int(cur.fetchone()[0])
             if enriched >= indexed_after_first:
                 break
