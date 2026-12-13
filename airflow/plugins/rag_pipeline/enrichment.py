@@ -1,0 +1,168 @@
+import re
+from collections import Counter
+from typing import Any
+
+from openai import OpenAI
+from pydantic import BaseModel
+
+SUMMARY_MAX_CHARS = 280
+MAX_TOPICS = 5
+MIN_CONFIDENCE = 0.6
+MOCK_CONFIDENCE = 0.9
+PUBLISH_OPTION = "Publicar"
+
+SUMMARY_PROMPT = (
+    "Voce resume documentos corporativos em portugues. Responda com um resumo objetivo "
+    f"de no maximo {SUMMARY_MAX_CHARS} caracteres, sem inventar fatos."
+)
+TOPICS_PROMPT = (
+    f"Voce classifica documentos corporativos. Responda com no maximo {MAX_TOPICS} topicos curtos, "
+    "em minusculas, do mais para o menos relevante."
+)
+REVIEW_PROMPT = (
+    "Voce revisa a qualidade de documentos. Indique se ha dados pessoais (e-mail, CPF, telefone, endereco), "
+    "sua confianca de 0 a 1 de que o documento esta pronto para publicacao e notas curtas em portugues."
+)
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+_CPF = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}")
+_WORD = re.compile(r"[^\W\d_]{5,}")
+
+
+class DocumentSummary(BaseModel):
+    summary: str
+
+
+class DocumentTopics(BaseModel):
+    topics: list[str]
+
+
+class QualityReview(BaseModel):
+    contains_pii: bool
+    confidence: float
+    notes: str
+
+
+class EnrichmentAgents:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        max_chars: int = 12000,
+        mock: bool = False,
+        client: Any | None = None,
+    ) -> None:
+        self._model = model
+        self._max_chars = max_chars
+        self._mock = mock or not api_key or api_key.startswith("sk-proj-replace")
+        self._client = client or (None if self._mock else OpenAI(api_key=api_key))
+
+    @property
+    def is_mock(self) -> bool:
+        return self._mock
+
+    def summarize(self, text: str) -> DocumentSummary:
+        if not text.strip():
+            return DocumentSummary(summary="")
+        if self._mock:
+            return DocumentSummary(summary=" ".join(text.split())[:SUMMARY_MAX_CHARS])
+        return self._ask(SUMMARY_PROMPT, text, DocumentSummary)
+
+    def classify(self, text: str) -> DocumentTopics:
+        if not text.strip():
+            return DocumentTopics(topics=[])
+        if self._mock:
+            counts = Counter(_WORD.findall(text.lower()))
+            ranked = sorted(counts, key=lambda w: (-counts[w], w))
+            return DocumentTopics(topics=ranked[:MAX_TOPICS])
+        return self._ask(TOPICS_PROMPT, text, DocumentTopics)
+
+    def review(self, text: str) -> QualityReview:
+        if not text.strip():
+            return QualityReview(contains_pii=False, confidence=0.0, notes="")
+        if self._mock:
+            pii = bool(_EMAIL.search(text) or _CPF.search(text))
+            notes = "possivel dado pessoal detectado" if pii else "nenhum dado pessoal detectado"
+            return QualityReview(contains_pii=pii, confidence=MOCK_CONFIDENCE, notes=notes)
+        return self._ask(REVIEW_PROMPT, text, QualityReview)
+
+    def _ask(self, system: str, text: str, model_cls: type[BaseModel]) -> Any:
+        resp = self._client.chat.completions.parse(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": text[: self._max_chars]},
+            ],
+            response_format=model_cls,
+        )
+        return resp.choices[0].message.parsed
+
+
+def needs_human_review(review: dict) -> bool:
+    return bool(review["contains_pii"]) or review["confidence"] < MIN_CONFIDENCE
+
+
+def merge_enrichment(doc: dict, summary: dict, topics: dict, review: dict, model_label: str) -> dict:
+    normalized = {
+        "contains_pii": bool(review["contains_pii"]),
+        "confidence": min(1.0, max(0.0, float(review["confidence"]))),
+        "notes": review.get("notes", ""),
+    }
+    return {
+        "tenant_id": doc["tenant_id"],
+        "doc_id": doc["doc_id"],
+        "needs_review": needs_human_review(normalized),
+        "enrichment": {
+            "summary": summary["summary"][:SUMMARY_MAX_CHARS],
+            "topics": topics["topics"][:MAX_TOPICS],
+            "review": normalized,
+            "model": model_label,
+        },
+    }
+
+
+def build_indexed_event(results: list[dict], mock: bool) -> dict:
+    documents = [
+        {"tenant_id": r["tenant_id"], "doc_id": r["doc_id"]} for r in results if r.get("status") == "indexed"
+    ]
+    return {"documents": documents, "mock": mock}
+
+
+def flatten_asset_extras(extras: list[dict]) -> list[dict]:
+    seen: set[tuple[str, str]] = set()
+    items: list[dict] = []
+    for extra in extras:
+        for doc in extra.get("documents", []):
+            key = (doc["tenant_id"], doc["doc_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append({**doc, "mock": extra.get("mock", False)})
+    return items
+
+
+def partition_by_review(items: list[dict]) -> dict:
+    return {
+        "auto": [i for i in items if not i["needs_review"]],
+        "review": [i for i in items if i["needs_review"]],
+    }
+
+
+def build_review_request(item: dict) -> dict:
+    e = item["enrichment"]
+    return {
+        "subject": f"Revisar documento {item['doc_id']} do tenant {item['tenant_id']}",
+        "body": (
+            f"Tenant: {item['tenant_id']}\n"
+            f"Documento: {item['doc_id']}\n"
+            f"Resumo: {e['summary']}\n"
+            f"Topicos: {', '.join(e['topics'])}\n"
+            f"Dados pessoais: {'sim' if e['review']['contains_pii'] else 'nao'}\n"
+            f"Confianca: {e['review']['confidence']}\n"
+            f"Notas: {e['review']['notes']}"
+        ),
+    }
+
+
+def is_publish_decision(hitl_output: dict | None) -> bool:
+    return PUBLISH_OPTION in ((hitl_output or {}).get("chosen_options") or [])

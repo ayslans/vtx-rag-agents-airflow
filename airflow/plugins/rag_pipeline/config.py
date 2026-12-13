@@ -1,6 +1,8 @@
 import os
 from dataclasses import dataclass
 
+INDEXED_DOCUMENTS_ASSET = "rag_indexed_documents"
+
 
 @dataclass(frozen=True)
 class PipelineConfig:
@@ -15,6 +17,8 @@ class PipelineConfig:
     chunk_size: int = 800
     chunk_overlap: int = 120
     embedding_batch_size: int = 64
+    enrichment_model: str = "gpt-4o-mini"
+    enrichment_max_chars: int = 12000
 
     @classmethod
     def from_env(cls) -> "PipelineConfig":
@@ -28,4 +32,6 @@ class PipelineConfig:
             openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
             embedding_model=os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small"),
             embedding_dims=int(os.environ.get("EMBEDDING_DIMENSIONS", "1536")),
+            enrichment_model=os.environ.get("ENRICHMENT_MODEL", "gpt-4o-mini"),
+            enrichment_max_chars=int(os.environ.get("ENRICHMENT_MAX_CHARS", "12000")),
         )
