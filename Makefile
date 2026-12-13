@@ -27,6 +27,7 @@ env: ## Gera o .env local a partir do .env.example com o UID da WSL
 	@if [ ! -f .env ]; then \
 	  cp .env.example .env && \
 	  sed -i "s/^AIRFLOW_UID=.*/AIRFLOW_UID=$$(id -u)/" .env && \
+	  sed -i "s/^AIRFLOW_JWT_SECRET=.*/AIRFLOW_JWT_SECRET=$$(openssl rand -hex 32)/" .env && \
 	  echo ".env criado com AIRFLOW_UID=$$(id -u)"; \
 	else \
 	  echo ".env já existe (nenhuma alteração feita)."; \
