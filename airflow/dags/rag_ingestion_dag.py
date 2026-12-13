@@ -2,15 +2,18 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from airflow.sdk import Param, dag, get_current_context, task
+from airflow.sdk import Asset, Param, dag, get_current_context, task
 
 from rag_pipeline.chunking import chunk_document, compute_sha256
-from rag_pipeline.config import PipelineConfig
+from rag_pipeline.config import INDEXED_DOCUMENTS_ASSET, PipelineConfig
 from rag_pipeline.embeddings import BatchEmbedder
+from rag_pipeline.enrichment import build_indexed_event
 from rag_pipeline.repository import VectorRepository
 from rag_pipeline.storage import MinIOStorage
 
 logger = logging.getLogger(__name__)
+
+INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
 
 
 @dag(
@@ -113,8 +116,12 @@ def rag_minio_pgvector_ingestion():
             "chunks": len(chunks),
         }
 
-    @task
+    @task(outlets=[INDEXED_DOCUMENTS])
     def summarize_run(results: list[dict[str, Any]]) -> dict[str, int]:
+        ctx = get_current_context()
+        ctx["outlet_events"][INDEXED_DOCUMENTS].extra = build_indexed_event(
+            results, bool(ctx["params"]["mock_embeddings"])
+        )
         summary = {
             "total_files": len(results),
             "indexed": sum(1 for r in results if r["status"] == "indexed"),
