@@ -12,29 +12,44 @@ Production-oriented reference architecture combining **Apache Airflow**, **Postg
 
 > **Requires an OpenAI API key:** API and pipeline call OpenAI for embeddings, agent routing/synthesis and curation. Set a real `OPENAI_API_KEY` in `.env`; an empty key or the `sk-proj-replace` placeholder fails fast at startup.
 
+## O que o projeto faz
+
+Uma plataforma de busca e de assistente sobre documentos corporativos, isolada por tenant (cliente). Em quatro partes:
+
+1. **Ingestão de documentos.** Arquivos PDF, TXT e Markdown enviados ao MinIO em `raw-documents/<tenant_id>/` são lidos, divididos em trechos, convertidos em embeddings e gravados no PostgreSQL (pgvector). Arquivos repetidos são reconhecidos pelo SHA-256 e não geram custo de novo. DAG `rag_document_ingestion`.
+2. **Curadoria com revisão humana.** Cada documento indexado recebe resumo, tópicos e uma revisão de qualidade feitos por agentes de IA. Documentos seguros são publicados direto; documentos com dados pessoais, baixa confiança ou falha de agente aguardam aprovação de um operador no Airflow (24h; sem resposta, são descartados). DAG `rag_document_curation`.
+3. **Métricas por tenant.** Todo resultado do pipeline vira linha no banco (`ingestion_events`, `curation_decisions`, `memory_pruning_runs`). Um projeto dbt, orquestrado pelo Astronomer Cosmos, consolida métricas diárias por tenant no schema `analytics`, lidas por operadores no pgAdmin ou numa ferramenta de BI. DAG `rag_tenant_metrics`.
+4. **API do agente.** FastAPI com busca híbrida (vetorial + texto, RRF) e um agente LangGraph com memória persistente por conversa, ambos restritos ao tenant do header `X-Tenant-ID` por Row-Level Security. O agente também pode pedir reingestão ao Airflow.
+
+Arquitetura detalhada do pipeline (DAGs, contratos de dados, invariantes, pontos de extensão, Cosmos e dbt): [`docs/architecture/pipeline.md`](docs/architecture/pipeline.md).
+
 ---
 
 ## Architecture Overview
 
 ```mermaid
 flowchart LR
-    subgraph OFFLINE["Offline Plane — Apache Airflow 3.4 (LocalExecutor)"]
+    subgraph OFFLINE["Offline Plane: Apache Airflow 3.4 (LocalExecutor)"]
         direction TB
         MINIO[("MinIO S3<br/>bucket: raw-documents<br/>&lt;tenant_id&gt;/&lt;file&gt;")]
         DAG_ING["DAG: rag_document_ingestion<br/>TaskFlow + Dynamic Task Mapping<br/>SHA-256 Dedup • PyMuPDF • Batch Embed"]
         DAG_PRUNE["DAG: rag_agent_memory_pruning<br/>Daily 03:00 UTC • Short-Circuit<br/>Functional Index • Pruning • VACUUM"]
         DAG_CUR["DAG: rag_document_curation<br/>Asset-triggered • Summary / Topics / Review Agents<br/>HITL Approval (HITLOperator)"]
+        DAG_MET["DAG: rag_tenant_metrics<br/>Cosmos DbtDag • Daily 04:00 UTC + Assets"]
         MINIO --> DAG_ING
         DAG_ING -.->|"Asset: rag_indexed_documents"| DAG_CUR
+        DAG_ING -.->|"Asset: rag_indexed_documents"| DAG_MET
+        DAG_CUR -.->|"Asset: rag_curated_documents"| DAG_MET
     end
 
-    subgraph DATA["Unified Data Layer — PostgreSQL 16 (pgvector)"]
+    subgraph DATA["Unified Data Layer: PostgreSQL 16 (pgvector)"]
         direction TB
-        PG_RAG[("Schema: public<br/>documents &amp; document_chunks<br/>HNSW (cosine) + GIN (tsvector)<br/>FORCE RLS + hybrid_search_chunks()")]
+        PG_RAG[("Schema: public<br/>documents &amp; document_chunks<br/>HNSW (cosine) + GIN (tsvector)<br/>FORCE RLS + hybrid_search_chunks()<br/>+ pipeline event tables")]
         PG_MEM[("Schema: agent_memory<br/>checkpoints • checkpoint_blobs<br/>checkpoint_writes • Functional TS Index<br/>Owned by vtx_app")]
+        PG_AN[("Schema: analytics<br/>tenant_*_metrics_daily<br/>Owned by vtx_dbt • read by vtx_bi")]
     end
 
-    subgraph ONLINE["Online Plane — FastAPI (Clean Architecture)"]
+    subgraph ONLINE["Online Plane: FastAPI (Clean Architecture)"]
         direction TB
         CLIENT["Client / App<br/>Header: X-Tenant-ID"]
         API["FastAPI Async API (:8200)<br/>POST /v1/search<br/>POST /v1/agent/chat (SSE)<br/>GET /v1/agent/threads/:id/history"]
@@ -45,6 +60,7 @@ flowchart LR
     DAG_ING -->|"Transactional Upsert<br/>set_config(current_tenant)"| PG_RAG
     DAG_CUR -->|"metadata.curation<br/>WHERE tenant_id"| PG_RAG
     DAG_PRUNE -->|"Prune + Orphan Blobs<br/>+ VACUUM ANALYZE"| PG_MEM
+    DAG_MET -->|"dbt run + test (vtx_dbt)"| PG_AN
     GRAPH -->|"Role: vtx_app (NOBYPASSRLS)<br/>Hybrid RRF Search"| PG_RAG
     GRAPH -->|"AsyncPostgresSaver<br/>thread_id = tenant:thread"| PG_MEM
     GRAPH -.->|"DAG-as-a-Tool<br/>Airflow REST API"| DAG_ING
@@ -98,7 +114,21 @@ flowchart LR
     -d '{"chosen_options": ["Publicar"], "params_input": {}}'
   ```
 
-### 7. Reproducible Local MinIO Build
+### 7. Pipeline Events & Tenant Metrics (dbt + Cosmos)
+* **Eventos no banco:** `ingest_document` grava uma linha por arquivo em `ingestion_events` (`indexed`, `skipped`, `empty`); `publish`, `publish_reviewed` e `keep_with_text` gravam uma decisão por documento em `curation_decisions` (`route`, `decision`, `decision_source`: `policy`, `operator`, `timeout` ou `unknown`); o pruning grava `memory_pruning_runs`. Tabelas append-only, sem FK para `documents`, com RLS forçado onde há `tenant_id`.
+* **Métricas:** a DAG `rag_tenant_metrics` (`DbtDag`, `astronomer-cosmos==1.16.0`, `ExecutionMode.LOCAL`) roda o projeto `airflow/dbt/rag_metrics` às 04:00 UTC e após cada evento `rag_indexed_documents` ou `rag_curated_documents`. dbt (`dbt-core==1.12.8`, `dbt-postgres==1.11.0`) vive num venv isolado em `/opt/dbt-venv` e não disputa as constraints do Airflow. Falha nas métricas não afeta ingestão nem curadoria.
+* **Tabelas em `analytics`** (dia sempre em UTC, uma linha por `tenant_id` e `metric_date`, com testes dbt `not_null`, unicidade e `accepted_values`):
+
+  | Tabela | Métricas |
+  | :--- | :--- |
+  | `tenant_document_metrics_daily` | `documents_indexed`, `duplicates_skipped` (tentativas de reprocesso), `empty_files`, `chunks_created`, `documents_total`, `chunks_total` |
+  | `tenant_curation_metrics_daily` | `documents_curated`, `published_automatic`, `sent_to_review`, `with_pii`, `agent_errors`, `confidence_avg`, `confidence_p50`, `confidence_p90` |
+  | `tenant_review_metrics_daily` | `reviews_requested`, `reviews_approved`, `reviews_discarded_by_operator`, `reviews_expired`, `review_minutes_avg`, `review_minutes_p90` |
+
+* **Sem conteúdo de documento:** `analytics` só tem agregados e identificadores. `vtx_dbt` (BYPASSRLS) lê as tabelas de origem; `vtx_bi` (NOBYPASSRLS) só lê `analytics`.
+* **Histórico anterior ao upgrade:** a migração `002` cria linhas `run_id = 'backfill'` a partir do estado atual (documentos indexados e curadorias publicadas). Elas aparecem nas métricas como eventos históricos; descartes anteriores ao upgrade não são recuperáveis. Detalhes em `docs/architecture/pipeline.md`.
+
+### 8. Reproducible Local MinIO Build
 * MinIO is compiled from source in a multi-stage Go/Alpine Dockerfile (`infra/minio/Dockerfile`) so `docker compose` remains reproducible without relying on deprecated public Community images on Docker Hub, and bucket provisioning runs via `boto3`.
 
 ---
@@ -107,15 +137,17 @@ flowchart LR
 
 ```text
 vtx-rag-agents-airflow/
-├── .github/workflows/ci.yml              # Ruff lint + Pytest unit suites
+├── .github/workflows/ci.yml              # Ruff lint + Pytest unit suites + dbt parse
 ├── airflow/
-│   ├── Dockerfile                        # Custom Airflow 3.4.1 + PyMuPDF/boto3/pgvector
+│   ├── Dockerfile                        # Custom Airflow 3.4.1 + PyMuPDF/boto3/pgvector/Cosmos; dbt in /opt/dbt-venv
 │   ├── dags/
 │   │   ├── rag_document_ingestion_dag.py # MinIO → SHA-256 → PyMuPDF → pgvector
 │   │   ├── rag_document_curation_dag.py  # Asset-triggered multi-agent curation + HITL
-│   │   └── rag_agent_memory_pruning_dag.py # Daily functional-index pruning + VACUUM
-│   ├── plugins/rag_pipeline/             # Reusable ingestion, curation & pruning modules
-│   └── tests/                            # Unit tests (chunking, embeddings, pruning, curation, repository)
+│   │   ├── rag_agent_memory_pruning_dag.py # Daily functional-index pruning + VACUUM
+│   │   └── rag_tenant_metrics_dag.py     # Cosmos DbtDag: daily tenant metrics in analytics
+│   ├── dbt/rag_metrics/                  # dbt project (staging views + daily marts + tests)
+│   ├── plugins/rag_pipeline/             # Reusable ingestion, curation, pruning & event-recording modules
+│   └── tests/                            # Unit tests (chunking, embeddings, pruning, curation, repository, DAG structure)
 ├── api/
 │   ├── Dockerfile                        # Async FastAPI + LangGraph container
 │   ├── pyproject.toml                    # Dependencies, Pytest & Ruff config
@@ -125,12 +157,14 @@ vtx-rag-agents-airflow/
 │   │   ├── infrastructure/               # asyncpg RLS repo, embedder, Airflow client
 │   │   └── interfaces/http/              # FastAPI app, lifespan & Pydantic schemas
 │   └── tests/                            # Unit tests (RLS ordering, multi-turn SSE, Airflow client)
+├── docs/architecture/pipeline.md         # Pipeline reference for engineers and AI agents
 ├── infra/
 │   ├── minio/Dockerfile                  # Multi-stage local MinIO build
-│   └── postgres/                         # Init SQL: airflow_meta, pgvector+RLS, agent_memory
+│   ├── pgadmin/servers.json              # Preconfigured read-only BI server (vtx_bi)
+│   └── postgres/                         # Init SQL (airflow_meta, pgvector+RLS, agent_memory) + migrations/
 ├── scripts/
 │   ├── seed_minio_samples.py             # Multi-tenant sample PDF + Markdown uploader
-│   └── test_e2e_stack.py                 # 8-step full-stack E2E verification suite
+│   └── test_e2e_stack.py                 # 9-step full-stack E2E verification suite
 ├── docker-compose.yml                    # Full stack (non-conflicting host ports)
 ├── Makefile                              # Standardized dev, Docker, DAG, E2E & CI commands
 ├── LICENSE                               # MIT License
@@ -156,9 +190,24 @@ make up         # Starts PostgreSQL, MinIO, Airflow, and FastAPI
 make ps         # Verify all services are healthy/running
 ```
 
-> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET`, `VTX_DBT_PASSWORD`, `VTX_BI_PASSWORD`, `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` and `PGADMIN_PORT` (delete it and run `make env`, or add them by hand; `make db-migrate` then creates the `analytics` schema and the `vtx_dbt`/`vtx_bi` roles), and `AIRFLOW_API_URL` is now the base URL without `/api/v1` (for example `http://127.0.0.1:8080`).
+### Atualizar uma stack existente
 
-> **Upgrading from the enrichment release:** "enrichment" is now "curation". Rename `ENRICHMENT_MODEL` and `ENRICHMENT_MAX_CHARS` to `CURATION_MODEL` and `CURATION_MAX_CHARS` in your `.env` (there is no fallback to the old names). DAG ids changed: `rag_minio_pgvector_ingestion` is now `rag_document_ingestion` and `rag_document_enrichment` is now `rag_document_curation`; `rag_agent_memory_pruning` keeps its id. Old ids and their run history stay in the Airflow metadata until removed (optional): `airflow dags delete rag_minio_pgvector_ingestion` and `airflow dags delete rag_document_enrichment`. The persisted key moved from `documents.metadata->'enrichment'` to `'curation'` (see `infra/postgres/migrations/001_rename_enrichment_to_curation.sql`).
+Nesta ordem, com a stack no ar para o passo 3:
+
+1. **`.env`:** acrescente `VTX_DBT_PASSWORD`, `VTX_BI_PASSWORD`, `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` e `PGADMIN_PORT` (ou apague o `.env` e rode `make env`, que gera as senhas). Renomeie `ENRICHMENT_MODEL`/`ENRICHMENT_MAX_CHARS` para `CURATION_MODEL`/`CURATION_MAX_CHARS` (não há fallback para os nomes antigos).
+2. **`make build`:** a imagem do Airflow passa a ter o Cosmos e o venv do dbt.
+3. **`make db-migrate`:** aplica `infra/postgres/migrations/*.sql` (idempotente): move `documents.metadata->'enrichment'` para `'curation'`, cria as tabelas de eventos com backfill e cria o schema `analytics` com os roles `vtx_dbt`/`vtx_bi`. Rodar de novo também reaplica as senhas do `.env`.
+4. **`make up`:** recria os serviços com o novo ambiente e sobe o pgAdmin.
+5. **`make dags-sync`:** registra `rag_document_ingestion`, `rag_document_curation`, `rag_agent_memory_pruning` e `rag_tenant_metrics` sem import errors.
+
+Depois do upgrade, remova os ids antigos das DAGs (recomendado): `rag_minio_pgvector_ingestion` virou `rag_document_ingestion` e `rag_document_enrichment` virou `rag_document_curation`. Os ids antigos continuam no banco de metadados do Airflow, com histórico, até serem removidos:
+
+```bash
+docker compose exec airflow-scheduler airflow dags delete -y rag_minio_pgvector_ingestion
+docker compose exec airflow-scheduler airflow dags delete -y rag_document_enrichment
+```
+
+> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET`, and `AIRFLOW_API_URL` is now the base URL without `/api/v1` (for example `http://127.0.0.1:8080`).
 
 ### 2. Sync DAGs, Seed MinIO & Run Ingestion
 ```bash
@@ -169,12 +218,12 @@ make dag-ingest # Unpauses and triggers rag_document_ingestion (default: TENANT=
 
 > Re-run `make dag-ingest` to observe SHA-256 deduplication (`indexed: 0, skipped: 2` in `summarize_run`).
 
-> **Tenant metrics:** `rag_tenant_metrics` runs the dbt project `airflow/dbt/rag_metrics` with `astronomer-cosmos==1.16.0` (`DbtDag`, `ExecutionMode.LOCAL`) daily at 04:00 UTC and after every `rag_indexed_documents` or `rag_curated_documents` event, rebuilding `analytics.*`. dbt (`dbt-core==1.12.8`, `dbt-postgres==1.11.0`) lives in an isolated venv at `/opt/dbt-venv` so it never competes with Airflow's constraints.
+> **Métricas por tenant:** cada ingestão e cada curadoria disparam `rag_tenant_metrics`, que reconstrói `analytics.*` em cerca de um minuto (também roda às 04:00 UTC). Consulte pelo pgAdmin (abaixo), por exemplo `SELECT * FROM analytics.tenant_document_metrics_daily ORDER BY metric_date DESC;`.
 
 ### 3. Verify Everything Automatically (E2E)
 ```bash
 make venv       # Creates .venv and installs dev dependencies
-make test-e2e   # Runs all 8 live checks: health, seed, dedup, RLS, SSE, restart, pruning & curation
+make test-e2e   # Runs all 9 live checks: health, seed, dedup, RLS, SSE, restart, pruning, curation & tenant metrics
 ```
 
 ### 4. Query Hybrid Search, SSE Agent & Persistent Memory Manually
@@ -226,7 +275,9 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 
 ### pgAdmin (BI, somente leitura)
 
-Acesse `http://127.0.0.1:5050` (porta `PGADMIN_PORT`). Login com `PGADMIN_DEFAULT_EMAIL` e `PGADMIN_DEFAULT_PASSWORD` do `.env` (gerados por `make env`).
+Acesse `http://127.0.0.1:5050` (porta `PGADMIN_PORT`). Login com `PGADMIN_DEFAULT_EMAIL` (padrão `admin@vtx.local`) e `PGADMIN_DEFAULT_PASSWORD` (gerada por `make env`) do `.env`.
+
+- O pgAdmin recusa e-mails do domínio reservado `.local` por padrão. O compose libera com `PGADMIN_CONFIG_ALLOW_SPECIAL_EMAIL_DOMAINS: "['local']"`; se trocar o e-mail padrão por outro domínio especial, ajuste essa variável.
 
 - O servidor "VTX RAG (BI)" já vem cadastrado (`infra/pgadmin/servers.json`) com o role `vtx_bi`, que só lê o schema `analytics`. Ao conectar, informe a senha `VTX_BI_PASSWORD` do `.env` (não é salva).
 - O `servers.json` assume o `POSTGRES_DB` padrão `vtx_rag` (o Compose não templatiza esse JSON). Com outro valor, edite `MaintenanceDB`.
@@ -250,16 +301,19 @@ Acesse `http://127.0.0.1:5050` (porta `PGADMIN_PORT`). Login com `PGADMIN_DEFAUL
 Run the exact same checks enforced by GitHub Actions (`.github/workflows/ci.yml`) plus the live full-stack E2E suite:
 
 ```bash
-make ci        # Runs Ruff lint + 51 Pytest unit tests (15 API + 36 Airflow)
-make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart, pruning & curation)
+make ci        # Runs Ruff lint + 70 Pytest unit tests (15 API + 55 Airflow)
+make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart, pruning, curation & tenant metrics)
 ```
+
+GitHub Actions also runs `dbt parse` on `airflow/dbt/rag_metrics` (job `dbt-parse`, no database needed).
 
 | Suite | Coverage Highlights |
 | :--- | :--- |
 | **Ruff Lint** | `E`, `F`, `I`, `UP`, `B` rules across `api/`, `airflow/`, and `scripts/` |
 | **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, settings reject missing key, Airflow client (JWT then `/api/v2` dag run, fresh token per call, auth and malformed-token failures as `HTTPError`) |
-| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, batched embeddings with injected client, fail-fast on missing key, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)`, tenant-scoped curation read/write in `VectorRepository`, curation agents (structured output, refusal error, regex PII floor, key required), review thresholds, asset payload and manual backfill, HITL request and decision, partial-failure trigger rules |
-| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability, multi-agent curation (curated or awaiting HITL); requires a real `OPENAI_API_KEY` |
+| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, batched embeddings with injected client, fail-fast on missing key, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)`, tenant-scoped curation read/write in `VectorRepository`, curation agents (structured output, refusal error, regex PII floor, key required), review thresholds, asset payload and manual backfill, HITL request and decision (operator, timeout, unknown), partial-failure trigger rules, ingestion events, idempotent curation decisions, pruning run records, DAG structure (curation emits `rag_curated_documents`, metrics DAG uses `ExecutionMode.LOCAL` and the dbt venv) |
+| **dbt Parse (CI)** | `airflow/dbt/rag_metrics` compiles: sources, staging, marts and tests |
+| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability, multi-agent curation (curated or awaiting HITL), tenant metrics (`rag_tenant_metrics` succeeds, rows for both tenants, `vtx_bi` reads `analytics` and is denied `public.documents`); requires a real `OPENAI_API_KEY` |
 
 ---
 

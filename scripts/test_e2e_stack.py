@@ -95,6 +95,41 @@ def count_pending_reviews(client: httpx.Client, airflow_url: str, headers: dict[
     return sum(1 for ti in resp.json()["task_instances"] if ti["task_id"] == "human_review")
 
 
+def check_tenant_metrics(
+    client: httpx.Client, airflow_url: str, headers: dict[str, str], admin_dsn: str, bi_dsn: str
+) -> str:
+    unpause_dag(client, airflow_url, headers, "rag_tenant_metrics")
+    resp = client.post(
+        f"{airflow_url}/api/v2/dags/rag_tenant_metrics/dagRuns",
+        json={"logical_date": None},
+        headers=headers,
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+    run_id = resp.json()["dag_run_id"]
+    # max_active_runs=1: a run fica na fila atras de uma disparada por Asset; dbt leva ~1 min.
+    wait_for_dag_run(client, airflow_url, headers, "rag_tenant_metrics", run_id, timeout=600)
+
+    with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT tenant_id FROM analytics.tenant_document_metrics_daily "
+            "WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')"
+        )
+        tenants = {row[0] for row in cur.fetchall()}
+    assert tenants == {"tenant_alpha", "tenant_beta"}, f"Missing tenant metrics: {tenants}"
+
+    with psycopg.connect(bi_dsn) as conn, conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM analytics.tenant_document_metrics_daily")
+        assert int(cur.fetchone()[0]) > 0, "vtx_bi read zero rows from analytics"
+        try:
+            cur.execute("SELECT 1 FROM public.documents LIMIT 1")
+        except psycopg.errors.InsufficientPrivilege:
+            pass
+        else:
+            raise AssertionError("vtx_bi read public.documents; BI role must only see analytics")
+    return run_id
+
+
 def send_sse_chat(
     client: httpx.Client,
     api_url: str,
@@ -146,20 +181,24 @@ def run_e2e() -> None:
     airflow_pass = env.get("AIRFLOW_WWW_PASSWORD", "admin")
     admin_dsn = f"postgresql://{pg_admin_user}:{pg_admin_pass}@{pg_host}:{pg_port}/{pg_db}"
     app_dsn = f"postgresql://vtx_app:vtx_app_secret@{pg_host}:{pg_port}/{pg_db}"
+    bi_password = env.get("VTX_BI_PASSWORD", "").strip("\r").strip()
+    if not bi_password:
+        raise RuntimeError("E2E exige VTX_BI_PASSWORD no .env (rode make env)")
+    bi_dsn = f"postgresql://vtx_bi:{bi_password}@{pg_host}:{pg_port}/{pg_db}"
 
     thread_id = f"e2e-{uuid4().hex[:8]}"
     scoped_thread = f"tenant_alpha:{thread_id}"
 
     with httpx.Client() as client:
         # 1. Healthcheck
-        log_step("1/8 Validating FastAPI health & checkpointer")
+        log_step("1/9 Validating FastAPI health & checkpointer")
         health = wait_for_api_health(client, api_url)
         assert health.get("status") == "ok", f"Unexpected health: {health}"
         assert health.get("checkpointer") == "postgres", f"Expected postgres checkpointer: {health}"
         log_pass(f"API healthy at {api_url}")
 
         # 2. Seed MinIO
-        log_step("2/8 Seeding multi-tenant sample files into MinIO")
+        log_step("2/9 Seeding multi-tenant sample files into MinIO")
         seed_script = (ROOT_DIR / "scripts" / "seed_minio_samples.py").read_bytes()
         subprocess.run(
             ["docker", "compose", "exec", "-T", "airflow-scheduler", "python", "-"],
@@ -170,7 +209,7 @@ def run_e2e() -> None:
         log_pass("Sample PDF (tenant_alpha) and Markdown (tenant_beta) uploaded to MinIO")
 
         # 3. Airflow Ingestion + SHA-256 Deduplication
-        log_step("3/8 Running Airflow ingestion DAG & validating SHA-256 deduplication")
+        log_step("3/9 Running Airflow ingestion DAG & validating SHA-256 deduplication")
         token = get_airflow_token(client, airflow_url, airflow_user, airflow_pass)
         airflow_headers = {"Authorization": f"Bearer {token}"}
         unpause_dag(client, airflow_url, airflow_headers, "rag_document_ingestion")
@@ -210,7 +249,7 @@ def run_e2e() -> None:
         log_pass(f"Run 2 deduplicated cleanly ({run_2_id}): counts unchanged")
 
         # 4. Hybrid Search + RLS Enforcement
-        log_step("4/8 Validating Hybrid Search (RRF) & strict RLS multi-tenant isolation")
+        log_step("4/9 Validating Hybrid Search (RRF) & strict RLS multi-tenant isolation")
         missing_hdr = client.post(f"{api_url}/v1/search", json={"query": "HNSW", "top_k": 3}, timeout=15.0)
         assert missing_hdr.status_code == 400, f"Expected 400 without X-Tenant-ID, got {missing_hdr.status_code}"
 
@@ -252,7 +291,7 @@ def run_e2e() -> None:
         log_pass("RLS enforced at HTTP and PostgreSQL (vtx_app) levels with zero cross-tenant leakage")
 
         # 5. LangGraph SSE Multi-turn Chat + Thread Isolation
-        log_step(f"5/8 Running multi-turn LangGraph SSE chat (thread_id={thread_id})")
+        log_step(f"5/9 Running multi-turn LangGraph SSE chat (thread_id={thread_id})")
         ev1, txt1 = send_sse_chat(client, api_url, "tenant_alpha", "Como funciona o indice HNSW?", thread_id)
         assert "sources" in ev1 and "token" in ev1 and ev1[-1] == "done", f"Unexpected SSE turn 1: {ev1}"
         assert txt1, "Empty token stream on turn 1"
@@ -279,7 +318,7 @@ def run_e2e() -> None:
         log_pass("Multi-turn SSE succeeded (4 messages persisted for tenant_alpha; 0 visible to tenant_beta)")
 
         # 6. Persistence Across Container Restart
-        log_step("6/8 Restarting FastAPI container & validating PostgresSaver persistence")
+        log_step("6/9 Restarting FastAPI container & validating PostgresSaver persistence")
         subprocess.run(["docker", "compose", "restart", "api"], cwd=ROOT_DIR, check=True)
         wait_for_api_health(client, api_url)
 
@@ -293,7 +332,7 @@ def run_e2e() -> None:
         log_pass("Persisted LangGraph history survived `docker compose restart api` intact")
 
         # 7. Checkpoint Pruning DAG + Post-compaction Readability
-        log_step("7/8 Running agent_memory pruning DAG & verifying post-compaction integrity")
+        log_step("7/9 Running agent_memory pruning DAG & verifying post-compaction integrity")
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT COUNT(*) FROM agent_memory.checkpoints WHERE thread_id = %s",
@@ -345,7 +384,7 @@ def run_e2e() -> None:
         )
 
         # 8. Multi-agent curation DAG (triggered by the ingestion Asset)
-        log_step("8/8 Validating multi-agent curation")
+        log_step("8/9 Validating multi-agent curation")
         curation_url = f"{airflow_url}/api/v2/dags/rag_document_curation"
         dag_resp = client.get(curation_url, headers=airflow_headers, timeout=15.0)
         dag_resp.raise_for_status()
@@ -369,7 +408,14 @@ def run_e2e() -> None:
         )
         log_pass(f"Curation DAG active: {curated} curated, {pending} awaiting human review")
 
-    print("\nALL 8 E2E CHECKS PASSED!")
+        # 9. Tenant metrics (Cosmos + dbt) and read-only BI role
+        log_step("9/9 Running rag_tenant_metrics (dbt via Cosmos) & validating vtx_bi access")
+        token = get_airflow_token(client, airflow_url, airflow_user, airflow_pass)
+        airflow_headers = {"Authorization": f"Bearer {token}"}
+        metrics_run_id = check_tenant_metrics(client, airflow_url, airflow_headers, admin_dsn, bi_dsn)
+        log_pass(f"Metrics run {metrics_run_id} succeeded; vtx_bi reads analytics and is denied public.documents")
+
+    print("\nALL 9 E2E CHECKS PASSED!")
 
 
 if __name__ == "__main__":
