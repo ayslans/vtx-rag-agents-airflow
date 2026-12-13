@@ -224,6 +224,15 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 | **MinIO S3 API** | `http://127.0.0.1:9000` | `minioadmin` / `minioadmin_change_me` |
 | **PostgreSQL (`pgvector`)** | `127.0.0.1:5632` | `vtx_admin` / `vtx_secret_change_me` (`vtx_app` for API) |
 
+### pgAdmin (BI, somente leitura)
+
+Acesse `http://127.0.0.1:5050` (porta `PGADMIN_PORT`). Login com `PGADMIN_DEFAULT_EMAIL` e `PGADMIN_DEFAULT_PASSWORD` do `.env` (gerados por `make env`).
+
+- O servidor "VTX RAG (BI)" já vem cadastrado (`infra/pgadmin/servers.json`) com o role `vtx_bi`, que só lê o schema `analytics`. Ao conectar, informe a senha `VTX_BI_PASSWORD` do `.env` (não é salva).
+- O `servers.json` assume o `POSTGRES_DB` padrão `vtx_rag` (o Compose não templatiza esse JSON). Com outro valor, edite `MaintenanceDB`.
+- Para acesso administrativo, cadastre um servidor manualmente (host `postgres`, porta `5432`, usuário `POSTGRES_USER`). O pgAdmin guarda esse cadastro no volume `pgadmin_data`.
+- A porta é publicada só em `127.0.0.1`.
+
 ### HTTP API Summary
 
 | Method | Endpoint | Purpose |
