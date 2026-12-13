@@ -1,0 +1,48 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /api
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(api)"
+    groups:
+      api-minor-patch:
+        update-types: [minor, patch]
+
+  # Pins do Airflow precisam caber nas constraints-3.4.1; o CI nao constroi a imagem, rode `make build` no PR.
+  - package-ecosystem: pip
+    directory: /airflow
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build(airflow)"
+    groups:
+      airflow-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/api, /airflow, /infra/minio]
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "build(docker)"
+    ignore:
+      # Upgrade do Airflow mexe em constraints, tag da imagem no compose e docs: faca a mao.
+      - dependency-name: apache/airflow

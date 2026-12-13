@@ -130,6 +130,7 @@ api/src/
 - Conventional Commits com escopo, como no histórico: `perf(postgres): ...`, `test(e2e): ...`, `docs(release): ...`.
 - CI roda em push/PR para `main`; mantenha `make ci` verde localmente antes de abrir PR.
 - Fixe versões: `airflow/requirements.txt` com `==`; `api/pyproject.toml` com faixas `>=x,<major`.
+- Dependabot (`.github/dependabot.yml`) abre PRs semanais (segunda) para pip em `api/` e `airflow/`, GitHub Actions e Dockerfiles, agrupando minor/patch. Bump em `airflow/requirements.txt` precisa caber nas `constraints-3.4.1`: o CI não constrói a imagem, então rode `make build` antes de aceitar. `apache/airflow` é ignorado de propósito; upgrade do Airflow é manual.
 - Dívida a corrigir quando tocar: `api/src/vtx_rag_api.egg-info/` está versionado (deveria estar no `.gitignore`); versão da API diverge (`0.2.0` em `app.py`, `0.1.0` no `pyproject.toml`); `infra/minio/Dockerfile` clona o HEAD do MinIO (fixe uma tag para reprodutibilidade).
 
 ## Diretrizes de evolução (não implemente sem demanda)
