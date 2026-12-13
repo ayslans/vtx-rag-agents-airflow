@@ -23,7 +23,9 @@ flowchart LR
         MINIO[("MinIO S3<br/>bucket: raw-documents<br/>&lt;tenant_id&gt;/&lt;file&gt;")]
         DAG_ING["DAG: rag_minio_pgvector_ingestion<br/>TaskFlow + Dynamic Task Mapping<br/>SHA-256 Dedup • PyMuPDF • Batch Embed"]
         DAG_PRUNE["DAG: rag_agent_memory_pruning<br/>Daily 03:00 UTC • Short-Circuit<br/>Functional Index • Pruning • VACUUM"]
+        DAG_ENR["DAG: rag_document_enrichment<br/>Asset-triggered • Summary / Topics / Review Agents<br/>HITL Approval (HITLOperator)"]
         MINIO --> DAG_ING
+        DAG_ING -.->|"Asset: rag_indexed_documents"| DAG_ENR
     end
 
     subgraph DATA["Unified Data Layer — PostgreSQL 16 (pgvector)"]
@@ -41,6 +43,7 @@ flowchart LR
     end
 
     DAG_ING -->|"Transactional Upsert<br/>set_config(current_tenant)"| PG_RAG
+    DAG_ENR -->|"metadata.enrichment<br/>WHERE tenant_id"| PG_RAG
     DAG_PRUNE -->|"Prune + Orphan Blobs<br/>+ VACUUM ANALYZE"| PG_MEM
     GRAPH -->|"Role: vtx_app (NOBYPASSRLS)<br/>Hybrid RRF Search"| PG_RAG
     GRAPH -->|"AsyncPostgresSaver<br/>thread_id = tenant:thread"| PG_MEM
@@ -80,8 +83,14 @@ flowchart LR
 
 ### 6. Multi-Agent Enrichment with Human Review
 * **Asset-driven:** each ingestion run emits the Asset `rag_indexed_documents`; the DAG `rag_document_enrichment` (unpaused on creation) runs on it.
-* **Flow:** `collect_documents` → `load_text` → `summarize` / `classify` / `review` (mapped per document, in parallel) → merge → documents with no PII and confidence >= 0.6 are published directly; the rest go to `human_review` (`HITLOperator`, options `Publicar` / `Descartar`, default `Descartar`, 24h timeout) → `publish_reviewed`.
+* **Flow:** `collect_documents` → `load_text` → `keep_with_text` → `summarize` / `classify` / `review` (mapped per document, in parallel) → merge → documents with no PII and confidence >= 0.6 are published directly; the rest go to `human_review` (`HITLOperator`, options `Publicar` / `Descartar`, default `Descartar`, 24h timeout) → `publish_reviewed`.
 * **Result:** stored in `documents.metadata->'enrichment'`. Mock mode (no `OPENAI_API_KEY`) uses deterministic rules, so it runs offline.
+* **Partial failures:** reduce steps (`summarize_run`, `keep_with_text`, `auto_items`, `review_items`) use `all_done_min_one_success`, so one failed document no longer drops the batch; if nothing succeeds they end `upstream_failed`.
+* **Manual backfill:** a run without an Asset event reads the same payload from `conf` (use it to re-enrich documents after a failure):
+  ```bash
+  docker compose exec airflow-scheduler airflow dags trigger rag_document_enrichment \
+    --conf '{"documents": [{"tenant_id": "tenant_alpha", "doc_id": "<uuid>"}], "mock": true}'
+  ```
 * **Manual approval:** open the run in the Airflow UI and answer under *Required Actions*, or call the REST API (JWT from `POST /auth/token`):
   ```bash
   curl -X PATCH "http://127.0.0.1:8080/api/v2/dags/rag_document_enrichment/dagRuns/<run_id>/taskInstances/human_review/<map_index>/hitlDetails" \
@@ -105,8 +114,8 @@ vtx-rag-agents-airflow/
 │   │   ├── rag_ingestion_dag.py          # MinIO → SHA-256 → PyMuPDF → pgvector
 │   │   ├── rag_enrichment_dag.py         # Asset-triggered multi-agent enrichment + HITL
 │   │   └── agent_memory_pruning_dag.py   # Daily functional-index pruning + VACUUM
-│   ├── plugins/rag_pipeline/             # Reusable ingestion & pruning modules
-│   └── tests/                            # Unit tests (chunking, embeddings, pruning)
+│   ├── plugins/rag_pipeline/             # Reusable ingestion, enrichment & pruning modules
+│   └── tests/                            # Unit tests (chunking, embeddings, pruning, enrichment, repository)
 ├── api/
 │   ├── Dockerfile                        # Async FastAPI + LangGraph container
 │   ├── pyproject.toml                    # Dependencies, Pytest & Ruff config
@@ -115,7 +124,7 @@ vtx-rag-agents-airflow/
 │   │   ├── application/                  # LangGraph StateGraph & Agent Service
 │   │   ├── infrastructure/               # asyncpg RLS repo, embedder, Airflow client
 │   │   └── interfaces/http/              # FastAPI app, lifespan & Pydantic schemas
-│   └── tests/                            # Unit tests (RLS ordering, multi-turn SSE)
+│   └── tests/                            # Unit tests (RLS ordering, multi-turn SSE, Airflow client)
 ├── infra/
 │   ├── minio/Dockerfile                  # Multi-stage local MinIO build
 │   └── postgres/                         # Init SQL: airflow_meta, pgvector+RLS, agent_memory
@@ -147,7 +156,7 @@ make up         # Starts PostgreSQL, MinIO, Airflow, and FastAPI
 make ps         # Verify all services are healthy/running
 ```
 
-> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET` (delete it and run `make env`, or add it by hand).
+> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET` (delete it and run `make env`, or add it by hand), and `AIRFLOW_API_URL` is now the base URL without `/api/v1` (for example `http://127.0.0.1:8080`).
 
 ### 2. Sync DAGs, Seed MinIO & Run Ingestion
 ```bash
@@ -228,15 +237,15 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 Run the exact same checks enforced by GitHub Actions (`.github/workflows/ci.yml`) plus the live full-stack E2E suite:
 
 ```bash
-make ci        # Runs Ruff lint + 14 Pytest unit tests (API + Airflow pipelines)
-make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart & pruning)
+make ci        # Runs Ruff lint + 44 Pytest unit tests (12 API + 32 Airflow)
+make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart, pruning & enrichment)
 ```
 
 | Suite | Coverage Highlights |
 | :--- | :--- |
 | **Ruff Lint** | `E`, `F`, `I`, `UP`, `B` rules across `api/`, `airflow/`, and `scripts/` |
-| **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, Airflow DAG-as-a-Tool trigger |
-| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, L2-normalized mock embeddings, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)` |
+| **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, Airflow client (JWT then `/api/v2` dag run, fresh token per call, auth and malformed-token failures as `HTTPError`) |
+| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, L2-normalized mock embeddings, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)`, tenant-scoped enrichment read/write in `VectorRepository`, enrichment agents (mock rules, structured output, refusal error, regex PII floor), review thresholds, asset payload and manual backfill, HITL request and decision, partial-failure trigger rules |
 | **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability, multi-agent enrichment |
 
 ---
