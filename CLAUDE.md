@@ -1,13 +1,13 @@
 # CLAUDE.md
 
-Arquitetura de referência RAG multi-tenant: ingestão offline em **Airflow 2.10.4** (MinIO → PyMuPDF → pgvector) e inferência online em **FastAPI + LangGraph** (busca híbrida RRF + agente com memória persistente). Monorepo com dois deployables Python independentes que compartilham apenas o PostgreSQL.
+Arquitetura de referência RAG multi-tenant: ingestão offline em **Airflow 3.4.1** (MinIO → PyMuPDF → pgvector) e inferência online em **FastAPI + LangGraph** (busca híbrida RRF + agente com memória persistente). Monorepo com dois deployables Python independentes que compartilham apenas o PostgreSQL.
 
 ## Stack
 
 | Camada | Tecnologia | Onde |
 |---|---|---|
 | API online | Python 3.11, FastAPI, asyncpg, LangGraph, `AsyncPostgresSaver` (psycopg3), httpx, openai, pydantic-settings | `api/` (`pyproject.toml`) |
-| Pipeline offline | Airflow 2.10.4 (LocalExecutor, TaskFlow), psycopg2, boto3, PyMuPDF, openai | `airflow/` (`requirements.txt` com versões fixas) |
+| Pipeline offline | Airflow 3.4.1 (LocalExecutor, TaskFlow; serviços `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor`, `airflow-triggerer`; auth `FabAuthManager`), psycopg2, boto3, PyMuPDF, openai | `airflow/` (`requirements.txt` com versões fixas) |
 | Dados | PostgreSQL 16 + pgvector (`vector(1536)`, HNSW cosine, GIN tsvector `portuguese`), RLS | `infra/postgres/*.sql` |
 | Objetos | MinIO compilado do fonte | `infra/minio/Dockerfile` |
 | Orquestração local | Docker Compose, Makefile (POSIX/WSL) | raiz |
@@ -49,7 +49,7 @@ api/src/
 - Rotas obtêm dependências por `Depends(get_agent_service)` / `Depends(require_tenant)`; testes trocam via `app.dependency_overrides`.
 - Imports são absolutos a partir de `src` (`from domain.ports import ...`), configurados por `pythonpath = ["src"]` e `PYTHONPATH=/app/src` no Dockerfile.
 
-**Airflow**: DAGs em `airflow/dags/` são finas; lógica fica em `airflow/plugins/rag_pipeline/` (importado como `rag_pipeline`). Toda regra nova vai para o plugin e ganha teste em `airflow/tests/`. Configuração só via `PipelineConfig.from_env()`.
+**Airflow**: DAGs em `airflow/dags/` são finas; lógica fica em `airflow/plugins/rag_pipeline/` (importado como `rag_pipeline`). Toda regra nova vai para o plugin e ganha teste em `airflow/tests/`. Configuração só via `PipelineConfig.from_env()`. DAGs importam só de `airflow.sdk` (nunca `airflow.models`/`airflow.decorators`). A API dispara DAGs por `POST /auth/token` + `POST /api/v2/dags/{id}/dagRuns` (JWT Bearer, `logical_date: null`); health em `/api/v2/monitor/health`.
 
 ## Contrato HTTP (`api/src/interfaces/http/app.py`)
 
@@ -79,7 +79,7 @@ api/src/
 - O Airflow conecta como `POSTGRES_USER` (superusuário, **ignora RLS**). Por isso todo SQL do pipeline mantém `WHERE tenant_id = %s` explícito além do `set_config`.
 - Todo endpoint novo exige `Depends(require_tenant)` (400 sem header). Todo thread_id passa por `RagAgentService._scope_thread_id`.
 - SQL sempre parametrizado (`$1` asyncpg, `%s` psycopg2). Interpolação f-string só com constantes do módulo (`PRUNING_INDEX_NAME`, `TARGET_TABLES`).
-- Segredos vêm de `.env` (gitignored) / variáveis de ambiente. Nunca commite `.env` nem chave real. Dívida conhecida: senha de `vtx_app` está fixa em `02-rag-schema.sql`, `docker-compose.yml` e no default de `config.py`; não replique o padrão, e ao mexer, mova para variável.
+- Segredos vêm de `.env` (gitignored) / variáveis de ambiente. Nunca commite `.env` nem chave real. `AIRFLOW_JWT_SECRET` é obrigatório (todos os serviços Airflow precisam do mesmo valor); `make env` gera. Um `.env` anterior à migração para Airflow 3 exige adicionar `AIRFLOW_JWT_SECRET` à mão (ou apague o `.env` e rode `make env`). Dívida conhecida: senha de `vtx_app` está fixa em `02-rag-schema.sql`, `docker-compose.yml` e no default de `config.py`; não replique o padrão, e ao mexer, mova para variável.
 - Portas publicadas só em `127.0.0.1`. Mantenha assim.
 - Validação de entrada em `interfaces/http/schemas.py` com limites (`min_length`, `max_length`, `ge/le`). Campo novo sempre com limite.
 
@@ -91,6 +91,7 @@ api/src/
 ## Banco e migrações
 
 - Os SQL em `infra/postgres/` só executam com volume vazio (`docker-entrypoint-initdb.d`). Não há ferramenta de migração. Mudança de schema: edite o SQL idempotente (`IF NOT EXISTS`, `CREATE OR REPLACE`) **e** documente que exige `make reset` ou aplique DDL equivalente manualmente.
+- Volume de metadados do Airflow 2.x não migra para 3.x: exige `make reset` (apaga volumes locais).
 - Dimensão `1536` está fixa em `vector(1536)` e na assinatura de `hybrid_search_chunks`. `EMBEDDING_DIMENSIONS` diferente exige migração.
 - Schema `agent_memory` pertence ao `vtx_app`; tabelas são criadas por `checkpointer.setup()` no startup da API. Não crie DDL dessas tabelas à mão nem toque em `checkpoint_migrations`.
 - `CREATE INDEX CONCURRENTLY` e `VACUUM` exigem autocommit (psycopg2: `conn.autocommit = True`; pool psycopg3 já é `autocommit=True`).

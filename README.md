@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Async%20%2B%20SSE-009688?logo=fastapi&logoColor=white)
-![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.10.4-017CEE?logo=apacheairflow&logoColor=white)
+![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4.1-017CEE?logo=apacheairflow&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL%2016-pgvector%20%2B%20RLS-4169E1?logo=postgresql&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-AsyncPostgresSaver-1C3C3C)
 
@@ -18,7 +18,7 @@ Production-oriented reference architecture combining **Apache Airflow**, **Postg
 
 ```mermaid
 flowchart LR
-    subgraph OFFLINE["Offline Plane — Apache Airflow 2.10 (LocalExecutor)"]
+    subgraph OFFLINE["Offline Plane — Apache Airflow 3.4 (LocalExecutor)"]
         direction TB
         MINIO[("MinIO S3<br/>bucket: raw-documents<br/>&lt;tenant_id&gt;/&lt;file&gt;")]
         DAG_ING["DAG: rag_minio_pgvector_ingestion<br/>TaskFlow + Dynamic Task Mapping<br/>SHA-256 Dedup • PyMuPDF • Batch Embed"]
@@ -64,7 +64,7 @@ flowchart LR
 * **SHA-256 deduplication:** Each file under `<tenant_id>/<filename>` in MinIO is hashed before chunking or calling embedding APIs, eliminating redundant token spend on re-runs.
 * **Dynamic Task Mapping:** `rag_minio_pgvector_ingestion` uses Airflow's TaskFlow API (`.expand()`) with bounded concurrency (`max_active_tis_per_dag=4`) and exponential backoff retries.
 * **Atomic updates:** Re-ingesting a modified `source_uri` deletes stale chunks and inserts new vectors inside a single PostgreSQL transaction.
-* **DAG-as-a-Tool:** Heavy batch re-indexing is delegated back to Airflow via REST API (`POST /api/v1/dags/{dag_id}/dagRuns`) rather than blocking online API workers.
+* **DAG-as-a-Tool:** Heavy batch re-indexing is delegated back to Airflow via REST API (`POST /api/v2/dags/{dag_id}/dagRuns` with a JWT from `POST /auth/token`) rather than blocking online API workers.
 
 ### 4. Stateful LangGraph Agent with `AsyncPostgresSaver`
 * **Explicit `StateGraph`:** Routes between `retrieve_context`, `trigger_reingestion`, and `synthesize`, streaming lifecycle status, citations (`sources`), tool outputs, and tokens over **Server-Sent Events (SSE)**.
@@ -89,7 +89,7 @@ flowchart LR
 vtx-rag-agents-airflow/
 ├── .github/workflows/ci.yml              # Ruff lint + Pytest unit suites
 ├── airflow/
-│   ├── Dockerfile                        # Custom Airflow 2.10.4 + PyMuPDF/boto3/pgvector
+│   ├── Dockerfile                        # Custom Airflow 3.4.1 + PyMuPDF/boto3/pgvector
 │   ├── dags/
 │   │   ├── rag_ingestion_dag.py          # MinIO → SHA-256 → PyMuPDF → pgvector
 │   │   └── agent_memory_pruning_dag.py   # Daily functional-index pruning + VACUUM
@@ -134,6 +134,8 @@ make build      # Builds airflow, local MinIO, and API images cleanly
 make up         # Starts PostgreSQL, MinIO, Airflow, and FastAPI
 make ps         # Verify all services are healthy/running
 ```
+
+> **Upgrading from Airflow 2.x:** the metadata volume is not migrated to 3.x, so run `make reset` (wipes local volumes). An older `.env` also needs `AIRFLOW_JWT_SECRET` (delete it and run `make env`, or add it by hand).
 
 ### 2. Sync DAGs, Seed MinIO & Run Ingestion
 ```bash
@@ -192,7 +194,7 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 | Service | Local URL / Port | Credentials (Default `.env`) |
 | :--- | :--- | :--- |
 | **FastAPI + Swagger UI** | `http://127.0.0.1:8200/docs` | Header `X-Tenant-ID` |
-| **Apache Airflow UI** | `http://127.0.0.1:8080` | `admin` / `admin` |
+| **Apache Airflow UI** (`api-server`; health: `/api/v2/monitor/health`) | `http://127.0.0.1:8080` | `admin` / `admin` |
 | **MinIO Console** | `http://127.0.0.1:9001` | `minioadmin` / `minioadmin_change_me` |
 | **MinIO S3 API** | `http://127.0.0.1:9000` | `minioadmin` / `minioadmin_change_me` |
 | **PostgreSQL (`pgvector`)** | `127.0.0.1:5632` | `vtx_admin` / `vtx_secret_change_me` (`vtx_app` for API) |
