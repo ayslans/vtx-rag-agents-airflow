@@ -83,6 +83,18 @@ def wait_for_dag_run(
         time.sleep(2.0)
     raise TimeoutError(f"DAG '{dag_id}' run '{dag_run_id}' timed out after {timeout}s")
 
+def count_pending_reviews(client: httpx.Client, airflow_url: str, headers: dict[str, str]) -> int:
+    # O HITLOperator fica deferred enquanto aguarda resposta humana.
+    resp = client.get(
+        f"{airflow_url}/api/v2/dags/rag_document_enrichment/dagRuns/~/taskInstances",
+        params={"state": "deferred", "limit": 100},
+        headers=headers,
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+    return sum(1 for ti in resp.json()["task_instances"] if ti["task_id"] == "human_review")
+
+
 def send_sse_chat(
     client: httpx.Client,
     api_url: str,
@@ -117,6 +129,9 @@ def send_sse_chat(
 
 def run_e2e() -> None:
     env = load_env(ROOT_DIR / ".env")
+    openai_key = env.get("OPENAI_API_KEY", "")
+    if not openai_key or openai_key.startswith("sk-proj-replace"):
+        raise RuntimeError("E2E exige OPENAI_API_KEY real no .env: pipeline e API nao tem mais modo mock")
     api_port = env.get("API_PORT", "8200")
     airflow_port = env.get("AIRFLOW_PORT", "8080")
     pg_host = env.get("POSTGRES_HOST", "127.0.0.1")
@@ -141,7 +156,7 @@ def run_e2e() -> None:
         health = wait_for_api_health(client, api_url)
         assert health.get("status") == "ok", f"Unexpected health: {health}"
         assert health.get("checkpointer") == "postgres", f"Expected postgres checkpointer: {health}"
-        log_pass(f"API healthy at {api_url} (mock_mode={health.get('mock_mode')})")
+        log_pass(f"API healthy at {api_url}")
 
         # 2. Seed MinIO
         log_step("2/8 Seeding multi-tenant sample files into MinIO")
@@ -160,12 +175,7 @@ def run_e2e() -> None:
         airflow_headers = {"Authorization": f"Bearer {token}"}
         unpause_dag(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion")
 
-        trig_1 = client.post(
-            f"{api_url}/v1/ingestion/trigger",
-            headers={"X-Tenant-ID": "all"},
-            json={"mock_embeddings": True},
-            timeout=15.0,
-        )
+        trig_1 = client.post(f"{api_url}/v1/ingestion/trigger", headers={"X-Tenant-ID": "all"}, timeout=15.0)
         trig_1.raise_for_status()
         run_1_id = trig_1.json()["dag_run_id"]
         wait_for_dag_run(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion", run_1_id)
@@ -184,12 +194,7 @@ def run_e2e() -> None:
         assert chunks_after_first >= 3, f"Expected >= 3 chunks, got {chunks_after_first}"
         log_pass(f"Run 1 succeeded ({run_1_id}): {docs_after_first} docs, {chunks_after_first} chunks")
 
-        trig_2 = client.post(
-            f"{api_url}/v1/ingestion/trigger",
-            headers={"X-Tenant-ID": "all"},
-            json={"mock_embeddings": True},
-            timeout=15.0,
-        )
+        trig_2 = client.post(f"{api_url}/v1/ingestion/trigger", headers={"X-Tenant-ID": "all"}, timeout=15.0)
         trig_2.raise_for_status()
         run_2_id = trig_2.json()["dag_run_id"]
         wait_for_dag_run(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion", run_2_id)
@@ -346,19 +351,23 @@ def run_e2e() -> None:
         dag_resp.raise_for_status()
         assert dag_resp.json()["is_paused"] is False, "enrichment DAG is paused; Asset events would not trigger it"
 
-        deadline = time.monotonic() + 120
-        enriched = 0
+        # Com LLM real o revisor pode sinalizar documentos (PII ou baixa confianca): eles param no HITL.
+        deadline = time.monotonic() + 180
+        enriched = pending = 0
         while time.monotonic() < deadline:
             with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
                 cur.execute(
                     "SELECT COUNT(*) FROM documents WHERE id = ANY(%s) AND metadata ? 'enrichment'", (indexed_ids,)
                 )
                 enriched = int(cur.fetchone()[0])
-            if enriched >= indexed_after_first:
+            pending = count_pending_reviews(client, airflow_url, airflow_headers)
+            if enriched + pending >= indexed_after_first:
                 break
             time.sleep(3.0)
-        assert enriched >= indexed_after_first, f"Expected >= {indexed_after_first} enriched docs, got {enriched}"
-        log_pass(f"Enrichment DAG active and {enriched}/{indexed_after_first} documents enriched")
+        assert enriched + pending >= indexed_after_first, (
+            f"Expected {indexed_after_first} docs enriched or awaiting review, got {enriched} + {pending}"
+        )
+        log_pass(f"Enrichment DAG active: {enriched} enriched, {pending} awaiting human review")
 
     print("\nALL 8 E2E CHECKS PASSED!")
 

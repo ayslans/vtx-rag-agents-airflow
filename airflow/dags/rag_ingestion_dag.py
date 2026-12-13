@@ -26,7 +26,6 @@ INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
     tags=["rag", "pgvector", "minio", "vtx"],
     params={
         "tenant_id": Param("all", type="string", description="Tenant prefix in MinIO or 'all'."),
-        "mock_embeddings": Param(False, type="boolean", description="Use deterministic local embeddings."),
     },
     default_args={
         "owner": "vtx-ai",
@@ -51,10 +50,7 @@ def rag_minio_pgvector_ingestion():
 
     @task(max_active_tis_per_dag=4)
     def ingest_document(doc: dict[str, Any]) -> dict[str, Any]:
-        ctx = get_current_context()
-        mock_flag = bool(ctx["params"]["mock_embeddings"])
         cfg = PipelineConfig.from_env()
-
         storage = MinIOStorage(
             cfg.minio_endpoint, cfg.minio_access_key, cfg.minio_secret_key, cfg.minio_bucket
         )
@@ -87,7 +83,6 @@ def rag_minio_pgvector_ingestion():
             model=cfg.embedding_model,
             dimensions=cfg.embedding_dims,
             batch_size=cfg.embedding_batch_size,
-            mock=mock_flag,
         )
         embeddings = embedder.embed_texts([c.content for c in chunks])
 
@@ -101,12 +96,11 @@ def rag_minio_pgvector_ingestion():
             doc_metadata={
                 "bucket": doc["bucket"],
                 "key": doc["key"],
-                "embedding_model": "mock-deterministic" if embedder.is_mock else cfg.embedding_model,
+                "embedding_model": cfg.embedding_model,
             },
         )
         logger.info(
-            "Indexed %s -> doc_id=%s (%d chunks, mock=%s)",
-            doc["source_uri"], doc_id, len(chunks), embedder.is_mock,
+            "Indexed %s -> doc_id=%s (%d chunks)", doc["source_uri"], doc_id, len(chunks)
         )
         return {
             "tenant_id": doc["tenant_id"],
@@ -120,9 +114,7 @@ def rag_minio_pgvector_ingestion():
     @task(outlets=[INDEXED_DOCUMENTS], trigger_rule="all_done_min_one_success")
     def summarize_run(results: list[dict[str, Any]]) -> dict[str, int]:
         ctx = get_current_context()
-        ctx["outlet_events"][INDEXED_DOCUMENTS].extra = build_indexed_event(
-            results, bool(ctx["params"]["mock_embeddings"])
-        )
+        ctx["outlet_events"][INDEXED_DOCUMENTS].extra = build_indexed_event(results)
         summary = {
             "total_files": len(results),
             "indexed": sum(1 for r in results if r["status"] == "indexed"),

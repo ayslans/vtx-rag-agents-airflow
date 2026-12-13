@@ -1,15 +1,15 @@
 import re
-from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
 from openai import OpenAI
 from pydantic import BaseModel
 
+from rag_pipeline.config import require_openai_key
+
 SUMMARY_MAX_CHARS = 280
 MAX_TOPICS = 5
 MIN_CONFIDENCE = 0.6
-MOCK_CONFIDENCE = 0.9
 PUBLISH_OPTION = "Publicar"
 
 SUMMARY_PROMPT = (
@@ -27,7 +27,6 @@ REVIEW_PROMPT = (
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 _CPF = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}")
-_WORD = re.compile(r"[^\W\d_]{5,}")
 
 
 class DocumentSummary(BaseModel):
@@ -50,41 +49,26 @@ class EnrichmentAgents:
         api_key: str,
         model: str,
         max_chars: int = 12000,
-        mock: bool = False,
         client: Any | None = None,
     ) -> None:
         self._model = model
         self._max_chars = max_chars
-        self._mock = mock or not api_key or api_key.startswith("sk-proj-replace")
-        self._client = client or (None if self._mock else OpenAI(api_key=api_key))
-
-    @property
-    def is_mock(self) -> bool:
-        return self._mock
+        self._client = client or OpenAI(api_key=require_openai_key(api_key))
 
     def summarize(self, text: str) -> DocumentSummary:
         if not text.strip():
             return DocumentSummary(summary="")
-        if self._mock:
-            return DocumentSummary(summary=" ".join(text.split())[:SUMMARY_MAX_CHARS])
         return self._ask(SUMMARY_PROMPT, text, DocumentSummary)
 
     def classify(self, text: str) -> DocumentTopics:
         if not text.strip():
             return DocumentTopics(topics=[])
-        if self._mock:
-            counts = Counter(_WORD.findall(text.lower()))
-            ranked = sorted(counts, key=lambda w: (-counts[w], w))
-            return DocumentTopics(topics=ranked[:MAX_TOPICS])
         return self._ask(TOPICS_PROMPT, text, DocumentTopics)
 
     def review(self, text: str) -> QualityReview:
         if not text.strip():
             return QualityReview(contains_pii=False, confidence=0.0, notes="")
         pii = bool(_EMAIL.search(text) or _CPF.search(text))
-        if self._mock:
-            notes = "possivel dado pessoal detectado" if pii else "nenhum dado pessoal detectado"
-            return QualityReview(contains_pii=pii, confidence=MOCK_CONFIDENCE, notes=notes)
         parsed = self._ask(REVIEW_PROMPT, text, QualityReview)
         # O regex e um piso: o LLM pode deixar passar e-mail ou CPF, nunca o contrario.
         return parsed.model_copy(update={"contains_pii": parsed.contains_pii or pii})
@@ -144,11 +128,11 @@ def merge_enrichment(doc: dict, summary: dict, topics: dict, review: dict, model
     }
 
 
-def build_indexed_event(results: list[dict], mock: bool) -> dict:
+def build_indexed_event(results: list[dict]) -> dict:
     documents = [
         {"tenant_id": r["tenant_id"], "doc_id": r["doc_id"]} for r in results if r.get("status") == "indexed"
     ]
-    return {"documents": documents, "mock": mock}
+    return {"documents": documents}
 
 
 def flatten_asset_extras(extras: list[dict]) -> list[dict]:
@@ -160,7 +144,7 @@ def flatten_asset_extras(extras: list[dict]) -> list[dict]:
             if key in seen:
                 continue
             seen.add(key)
-            items.append({**doc, "mock": extra.get("mock", False)})
+            items.append({"tenant_id": doc["tenant_id"], "doc_id": doc["doc_id"]})
     return items
 
 

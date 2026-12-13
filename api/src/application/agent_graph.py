@@ -68,19 +68,12 @@ def build_rag_agent_graph(
     embedder: EmbeddingPort,
     search_repo: VectorSearchPort,
     airflow_client: AirflowTriggerPort,
-    llm_client: AsyncOpenAI | None,
+    llm_client: AsyncOpenAI,
     llm_model: str,
-    use_mock: bool,
     checkpointer: BaseCheckpointSaver,
 ):
     async def router_node(state: AgentState) -> dict[str, Any]:
         last_message = str(state["messages"][-1]["content"])
-        if use_mock or llm_client is None:
-            lower = last_message.lower()
-            if any(k in lower for k in ("reindex", "reprocess", "atualiz", "airflow")):
-                return {"intent": "trigger_reingestion", "search_query": last_message}
-            return {"intent": "retrieve_context", "search_query": last_message}
-
         history = state["messages"][-12:]
         resp = await llm_client.chat.completions.create(
             model=llm_model,
@@ -114,33 +107,10 @@ def build_rag_agent_graph(
         return {"sources": [_serialize_chunk(c) for c in chunks]}
 
     async def trigger_reingestion_node(state: AgentState) -> dict[str, Any]:
-        result = await airflow_client.trigger_ingestion(
-            tenant_id=state["tenant_id"],
-            mock_embeddings=use_mock,
-        )
+        result = await airflow_client.trigger_ingestion(tenant_id=state["tenant_id"])
         return {"tool_result": result}
 
     async def synthesize_node(state: AgentState) -> dict[str, Any]:
-        turn_count = sum(1 for m in state["messages"] if m.get("role") == "user")
-        if use_mock or llm_client is None:
-            if state.get("tool_result"):
-                run = state["tool_result"]
-                answer = (
-                    f"[Turno {turn_count}] Pipeline acionado no Airflow "
-                    f"(run_id={run['dag_run_id']}, state={run['state']})."
-                )
-            elif state.get("sources"):
-                top = state["sources"][0]
-                fname = top.get("filename") or "documento"
-                page = top.get("page") or 1
-                answer = (
-                    f"[Modo local | Turno {turn_count}] Contexto principal de {fname} "
-                    f"(pagina {page}, RRF={top['rrf_score']:.4f}): {top['content']}"
-                )
-            else:
-                answer = f"[Turno {turn_count}] Nenhum documento encontrado para o tenant '{state['tenant_id']}'."
-            return {"messages": [{"role": "assistant", "content": answer}]}
-
         context_payload = (
             {"airflow_trigger": state["tool_result"]}
             if state.get("tool_result")

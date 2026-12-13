@@ -20,7 +20,7 @@ Make assume shell POSIX (WSL/Linux/macOS): `.venv/bin`, `sed -i`, `id -u`. No Wi
 ```bash
 make env build up ps        # .env + imagens + stack completa
 make dags-sync              # reserializa DAGs e falha visível em import errors
-make seed && make dag-ingest TENANT=all MOCK=true
+make seed && make dag-ingest TENANT=all
 make venv                   # .venv com ./api[dev] + pymupdf==1.25.3
 make lint                   # ruff check --config api/pyproject.toml api airflow/plugins airflow/dags airflow/tests scripts
 make lint-fix
@@ -55,7 +55,7 @@ api/src/
 
 | Rota | Tenant | Resposta |
 |---|---|---|
-| `GET /health` | não | `status`, `mock_mode`, `checkpointer` (faz `SELECT 1`) |
+| `GET /health` | não | `status`, `checkpointer` (faz `SELECT 1`) |
 | `POST /v1/search` | sim | `SearchResponse` (hits com `rrf_score`) |
 | `POST /v1/agent/chat` | sim | SSE `text/event-stream` |
 | `GET /v1/agent/threads/{thread_id}/history` | sim | `ThreadHistoryResponse` |
@@ -71,7 +71,7 @@ api/src/
 2. **Busca** (`POST /v1/search`): `X-Tenant-ID` → embed da query → transação asyncpg: `set_config('app.current_tenant', $1, true)` **antes** de `hybrid_search_chunks()` (SECURITY INVOKER, RRF k=60).
 3. **Agente** (`POST /v1/agent/chat`, SSE): `router → retrieve_context | trigger_reingestion → synthesize`. Eventos: `status`, `sources` (sem `content`), `tool_result`, `token`, `done`. Thread persistida como `<tenant_id>:<thread_id>` no schema `agent_memory`.
 4. **Manutenção** (`rag_agent_memory_pruning`, diário 03:00 UTC): short-circuit se tabelas não existem → garante índice funcional → TTL + compactação `keep_last_n` + blobs órfãos em uma transação → `VACUUM (ANALYZE)` em autocommit só se deletou algo.
-5. **Enriquecimento** (`rag_document_enrichment`, agendada pelo Asset `rag_indexed_documents`, sem pausa inicial): a ingestão emite `{"documents": [{tenant_id, doc_id}], "mock": bool}` → `collect_documents` (dedup por documento) → `load_text` (texto até `ENRICHMENT_MAX_CHARS`; sumiu, descarta) → agentes `summarize`/`classify`/`review` mapeados em paralelo → merge (resumo ≤ 280 chars, ≤ 5 tópicos, confiança em `[0,1]`) → seguros (sem PII e confiança >= 0.6) vão direto a `publish`; sinalizados vão a `human_review` (`HITLOperator`, `Publicar`/`Descartar`, default `Descartar`, 24h) → `publish_reviewed`. Resultado em `documents.metadata->'enrichment'`. Aprovação manual: UI (Required Actions) ou `PATCH /api/v2/dags/rag_document_enrichment/dagRuns/{run_id}/taskInstances/human_review/{map_index}/hitlDetails` com `{"chosen_options": ["Publicar"], "params_input": {}}`. Backfill manual (sem evento de Asset, lido de `dag_run.conf` por `documents_from_conf`): `airflow dags trigger rag_document_enrichment --conf '{"documents": [{"tenant_id": "...", "doc_id": "..."}], "mock": true}'`.
+5. **Enriquecimento** (`rag_document_enrichment`, agendada pelo Asset `rag_indexed_documents`, sem pausa inicial): a ingestão emite `{"documents": [{tenant_id, doc_id}]}` → `collect_documents` (dedup por documento) → `load_text` (texto até `ENRICHMENT_MAX_CHARS`; sumiu, descarta) → agentes `summarize`/`classify`/`review` mapeados em paralelo → merge (resumo ≤ 280 chars, ≤ 5 tópicos, confiança em `[0,1]`) → seguros (sem PII e confiança >= 0.6) vão direto a `publish`; sinalizados vão a `human_review` (`HITLOperator`, `Publicar`/`Descartar`, default `Descartar`, 24h) → `publish_reviewed`. Resultado em `documents.metadata->'enrichment'`. Aprovação manual: UI (Required Actions) ou `PATCH /api/v2/dags/rag_document_enrichment/dagRuns/{run_id}/taskInstances/human_review/{map_index}/hitlDetails` com `{"chosen_options": ["Publicar"], "params_input": {}}`. Backfill manual (sem evento de Asset, lido de `dag_run.conf` por `documents_from_conf`): `airflow dags trigger rag_document_enrichment --conf '{"documents": [{"tenant_id": "...", "doc_id": "..."}]}'`.
 6. **Falha parcial**: reduces sobre tasks mapeadas (`summarize_run`, `keep_with_text`, `auto_items`, `review_items`) usam `trigger_rule="all_done_min_one_success"`; verificado no 3.4.1, índices que falharam chegam ausentes e, sem nenhum sucesso, o reduce vira `upstream_failed` (não emite Asset vazio). Nunca use `all_done` puro (roda mesmo com tudo falho) nem afrouxe `merge`: o `zip` desalinharia documentos. Um índice falho em `summarize`/`classify`/`review` derrubaria o `merge` inteiro (verificado), por isso os agentes passam por `run_agent`: o erro sobe até a última tentativa (retry) e, nela, vira fallback com `error`, que o `merge_enrichment` manda ao HITL (default Descartar). Agente novo segue o mesmo padrão. A run fica `success` com índices falhos; olhe o estado das task instances e os logs `agente ... falhou`.
 
 ## Regras invioláveis (segurança e multi-tenancy)
@@ -92,10 +92,11 @@ api/src/
 - Portas publicadas só em `127.0.0.1`. Mantenha assim.
 - Validação de entrada em `interfaces/http/schemas.py` com limites (`min_length`, `max_length`, `ge/le`). Campo novo sempre com limite.
 
-## Modo mock (contrato)
+## Chave OpenAI (sem modo mock)
 
-- Sem `OPENAI_API_KEY` ou com prefixo `sk-proj-replace`, API e pipeline usam embeddings determinísticos L2-normalizados via SHA-256 e síntese local. Toda feature nova precisa funcionar em mock: CI e E2E não têm chave.
-- `_mock_vector` existe duplicado em `api/src/infrastructure/embeddings.py` e `airflow/plugins/rag_pipeline/embeddings.py` (deployables separados). Alterar um exige alterar o outro de forma idêntica, senão a busca mock quebra silenciosamente.
+- Não existe modo mock. API e pipeline exigem `OPENAI_API_KEY` real: `Settings` (API) recusa vazio ou prefixo `sk-proj-replace` no startup; `require_openai_key` (`rag_pipeline/config.py`) faz o mesmo ao construir `BatchEmbedder`/`EnrichmentAgents`. Não reintroduza fallback silencioso.
+- Testes unitários nunca chamam a OpenAI: injete cliente falso pelo parâmetro `client` (`BatchEmbedder`, `EnrichmentAgents`, `AsyncEmbedder`) ou `llm_client` (`RagAgentService`). O CI roda sem chave.
+- O E2E exige chave real no `.env` e gera custo de API. Embeddings da ingestão e da busca precisam do mesmo `EMBEDDING_MODEL`/`EMBEDDING_DIMENSIONS`.
 
 ## Banco e migrações
 
@@ -111,7 +112,7 @@ api/src/
 - Ruff: `E,F,I,UP,B`, linha 120, alvo py311. isort com first-party `application, domain, infrastructure, interfaces, rag_pipeline` e `airflow` forçado como third-party (o diretório `airflow/` na raiz confundiria a classificação; não remova).
 - Python 3.11+: `list[str]`, `X | None`, `collections.abc`, `datetime.UTC`.
 - Alto nível, baixa abstração: funções curtas, early return, desestruturação, sem metaprogramação ou camadas "para o futuro".
-- Ternário para atribuição/retorno simples em uma linha (padrão já usado: `self._client = None if mock else AsyncOpenAI(...)`). Nunca aninhe ternários.
+- Ternário para atribuição/retorno simples em uma linha (ex.: `vec = a if cond else b`). Nunca aninhe ternários.
 - Entidades e configs imutáveis: `@dataclass(frozen=True)`. Estado do grafo só muda via retorno de dict parcial dos nós.
 - Comentário só para o "porquê". Strings de produto e logs do agente seguem em português sem acento (padrão atual de `agent_graph.py`).
 - I/O na API é sempre async; nada bloqueante em rota ou nó do grafo. O pipeline Airflow é síncrono.
@@ -122,7 +123,7 @@ api/src/
 - Unitários com fakes escritos à mão (classes `_Fake*`) e injeção por construtor/`connect_fn`; não use mocks de rede nem banco real em `api/tests` e `airflow/tests`.
 - `asyncio_mode = "auto"`: testes async não precisam de decorator.
 - Toda mudança de comportamento ganha teste na suíte do deployable afetado. Regras de RLS, escopo de thread, ordem de SQL e dry-run têm testes obrigatórios.
-- E2E (`scripts/test_e2e_stack.py`) cobre integração real; rode após mudar SQL, compose, DAG ou contrato HTTP. São 8 checagens; a 8 cobre só o caminho automático do enriquecimento (mock sem PII). O HITL (aprovação e timeout com default `Descartar`) não é coberto pelo E2E.
+- E2E (`scripts/test_e2e_stack.py`) cobre integração real; rode após mudar SQL, compose, DAG ou contrato HTTP. São 8 checagens e exigem `OPENAI_API_KEY` real; a 8 aceita documento enriquecido ou parado no HITL (o LLM pode sinalizar). Aprovação e timeout do HITL não são cobertos.
 
 ## Git e entrega
 
@@ -135,7 +136,7 @@ api/src/
 
 - Ferramenta de migração (Alembic/sqitch) quando o schema começar a mudar com dados a preservar.
 - Autenticação real (JWT/OIDC) derivando o tenant do token em vez de confiar em `X-Tenant-ID`. Hoje o header é confiável apenas atrás de um gateway autenticado.
-- Pacote compartilhado para `_mock_vector`/SQL de índice se a duplicação crescer além desses dois pontos.
+- Pacote compartilhado para o SQL de índice se a duplicação crescer além desses dois pontos.
 - Logs estruturados (JSON), métricas e tracing (OpenTelemetry) quando houver ambiente além do local.
 - Rate limiting e circuit breaker nas chamadas OpenAI/Airflow quando houver tráfego real.
 - Executor distribuído (Celery/K8s) no Airflow apenas se o volume de ingestão exceder o LocalExecutor.

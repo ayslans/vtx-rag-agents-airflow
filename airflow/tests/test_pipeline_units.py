@@ -1,7 +1,7 @@
 import ast
 import json
-import math
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pymupdf
@@ -125,18 +125,32 @@ def test_chunk_document_pdf_preserves_page_numbers() -> None:
     assert "pagina dois" in chunks[1].content
 
 
-def test_batch_embedder_mock_returns_unit_normalized_vectors() -> None:
-    embedder = BatchEmbedder(api_key="", model="text-embedding-3-small", dimensions=64, mock=True)
-    vecs = embedder.embed_texts(["arquitetura rag", "arquitetura rag", "isolamento rls"])
+class _FakeEmbeddingsClient:
+    def __init__(self) -> None:
+        self.batches: list[list[str]] = []
+        self.embeddings = self
 
-    assert embedder.is_mock is True
-    assert len(vecs) == 3
-    assert all(len(v) == 64 for v in vecs)
-    assert vecs[0] == vecs[1]
-    assert vecs[0] != vecs[2]
+    def create(self, model: str, input: list[str], dimensions: int) -> SimpleNamespace:
+        self.batches.append(input)
+        # devolve fora de ordem para provar que o embedder reordena por index
+        data = [SimpleNamespace(index=i, embedding=[float(len(t)), float(i)]) for i, t in enumerate(input)]
+        return SimpleNamespace(data=list(reversed(data)))
 
-    norm = math.sqrt(sum(x * x for x in vecs[0]))
-    assert math.isclose(norm, 1.0, rel_tol=1e-6)
+
+def test_batch_embedder_splits_batches_and_keeps_order() -> None:
+    client = _FakeEmbeddingsClient()
+    embedder = BatchEmbedder(api_key="", model="m", dimensions=2, batch_size=2, client=client)
+    vecs = embedder.embed_texts(["a", "bb", "ccc"])
+
+    assert client.batches == [["a", "bb"], ["ccc"]]
+    assert vecs == [[1.0, 0.0], [2.0, 1.0], [3.0, 0.0]]
+    assert embedder.embed_texts([]) == []
+
+
+@pytest.mark.parametrize("key", ["", "sk-proj-replace-me"])
+def test_batch_embedder_refuses_missing_or_placeholder_key(key: str) -> None:
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        BatchEmbedder(api_key=key, model="m", dimensions=2)
 
 
 DAGS_DIR = Path(__file__).resolve().parents[1] / "dags"

@@ -38,7 +38,3 @@ class ThreadHistoryResponse(BaseModel):
     thread_id: str
     total_messages: int
     messages: list[ThreadMessage]
-
-
-class TriggerIngestionRequest(BaseModel):
-    mock_embeddings: bool = True

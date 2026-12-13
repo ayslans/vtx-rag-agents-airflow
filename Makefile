@@ -10,7 +10,6 @@ PYTEST    := $(abspath $(VENV)/bin/pytest)
 
 # Parâmetros opcionais para trigger das DAGs
 TENANT    ?= all
-MOCK      ?= true
 RETENTION ?= 30
 KEEP_LAST ?= 10
 DRY_RUN   ?= true
@@ -70,10 +69,10 @@ dags-sync: ## Resserializa DAGs no Airflow e verifica erros de importação
 	docker compose exec airflow-scheduler airflow dags list-import-errors
 	docker compose exec airflow-scheduler airflow dags list
 
-dag-ingest: ## Dispara a DAG de ingestão (ex: make dag-ingest TENANT=tenant_alpha MOCK=true)
+dag-ingest: ## Dispara a DAG de ingestão (ex: make dag-ingest TENANT=tenant_alpha)
 	docker compose exec airflow-scheduler airflow dags unpause rag_minio_pgvector_ingestion
 	docker compose exec airflow-scheduler airflow dags trigger rag_minio_pgvector_ingestion \
-	  --conf '{"tenant_id": "$(TENANT)", "mock_embeddings": $(MOCK)}'
+	  --conf '{"tenant_id": "$(TENANT)"}'
 
 dag-prune: ## Dispara a DAG de pruning de checkpoints (ex: make dag-prune KEEP_LAST=5 DRY_RUN=false)
 	docker compose exec airflow-scheduler airflow dags unpause rag_agent_memory_pruning

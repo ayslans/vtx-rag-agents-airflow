@@ -18,23 +18,19 @@ class RagAgentService:
         embedder: EmbeddingPort,
         search_repo: VectorSearchPort,
         airflow_client: AirflowTriggerPort,
-        openai_api_key: str,
+        llm_client: AsyncOpenAI,
         llm_model: str,
-        use_mock: bool,
         checkpointer: BaseCheckpointSaver | None = None,
     ) -> None:
         self._embedder = embedder
         self._search_repo = search_repo
-        self._use_mock = use_mock
-        self._llm = None if use_mock else AsyncOpenAI(api_key=openai_api_key)
         self._checkpointer = checkpointer or MemorySaver()
         self._graph = build_rag_agent_graph(
             embedder=embedder,
             search_repo=search_repo,
             airflow_client=airflow_client,
-            llm_client=self._llm,
+            llm_client=llm_client,
             llm_model=llm_model,
-            use_mock=use_mock,
             checkpointer=self._checkpointer,
         )
 
@@ -111,9 +107,5 @@ class RagAgentService:
 
         yield AgentStreamEvent(
             "done",
-            {
-                "mode": "mock" if self._use_mock else "openai",
-                "tenant_id": tenant_id,
-                "thread_id": resolved_thread,
-            },
+            {"tenant_id": tenant_id, "thread_id": resolved_thread},
         )

@@ -10,7 +10,7 @@
 
 Production-oriented reference architecture combining **Apache Airflow**, **PostgreSQL (`pgvector`)**, **MinIO (S3)**, **LangGraph**, and **FastAPI** to separate **resilient offline ingestion & maintenance** from **low-latency online multi-tenant agent inference**.
 
-> **Zero-cost local execution:** Runs end-to-end out of the box without an external LLM API key using deterministic L2-normalized local embeddings and a mock synthesis path — switch to OpenAI by simply setting `OPENAI_API_KEY` in `.env`.
+> **Requires an OpenAI API key:** API and pipeline call OpenAI for embeddings, agent routing/synthesis and enrichment. Set a real `OPENAI_API_KEY` in `.env`; an empty key or the `sk-proj-replace` placeholder fails fast at startup.
 
 ---
 
@@ -84,12 +84,12 @@ flowchart LR
 ### 6. Multi-Agent Enrichment with Human Review
 * **Asset-driven:** each ingestion run emits the Asset `rag_indexed_documents`; the DAG `rag_document_enrichment` (unpaused on creation) runs on it.
 * **Flow:** `collect_documents` → `load_text` → `keep_with_text` → `summarize` / `classify` / `review` (mapped per document, in parallel) → merge → documents with no PII and confidence >= 0.6 are published directly; the rest go to `human_review` (`HITLOperator`, options `Publicar` / `Descartar`, default `Descartar`, 24h timeout) → `publish_reviewed`.
-* **Result:** stored in `documents.metadata->'enrichment'`. Mock mode (no `OPENAI_API_KEY`) uses deterministic rules, so it runs offline.
+* **Result:** stored in `documents.metadata->'enrichment'`.
 * **Partial failures:** reduce steps (`summarize_run`, `keep_with_text`, `auto_items`, `review_items`) use `all_done_min_one_success`, so a document that fails ingestion or text loading no longer drops the batch; if nothing succeeds they end `upstream_failed`. Agent tasks (`summarize`, `classify`, `review`) retry normally, and on the last attempt a failure becomes a marked fallback that sends the document to human review (default `Descartar`) instead of failing the zipped `merge` for every tenant.
 * **Manual backfill:** a run without an Asset event reads the same payload from `conf` (use it to re-enrich documents after a failure):
   ```bash
   docker compose exec airflow-scheduler airflow dags trigger rag_document_enrichment \
-    --conf '{"documents": [{"tenant_id": "tenant_alpha", "doc_id": "<uuid>"}], "mock": true}'
+    --conf '{"documents": [{"tenant_id": "tenant_alpha", "doc_id": "<uuid>"}]}'
   ```
 * **Manual approval:** open the run in the Airflow UI and answer under *Required Actions*, or call the REST API (JWT from `POST /auth/token`):
   ```bash
@@ -162,7 +162,7 @@ make ps         # Verify all services are healthy/running
 ```bash
 make dags-sync  # Registers DAGs and verifies zero import errors
 make seed       # Uploads tenant_alpha/arquitetura_rag.pdf & tenant_beta/politica_lgpd.md
-make dag-ingest # Unpauses and triggers rag_minio_pgvector_ingestion (default: TENANT=all MOCK=true)
+make dag-ingest # Unpauses and triggers rag_minio_pgvector_ingestion (default: TENANT=all)
 ```
 
 > Re-run `make dag-ingest` to observe SHA-256 deduplication (`indexed: 0, skipped: 2` in `summarize_run`).
@@ -224,7 +224,7 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 
 | Method | Endpoint | Purpose |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Database connectivity, mock mode flag, and checkpointer status |
+| `GET` | `/health` | Database connectivity and checkpointer status |
 | `POST` | `/v1/search` | Tenant-isolated hybrid search (`HNSW + GIN/RRF`) |
 | `POST` | `/v1/agent/chat` | LangGraph agent streaming (`status`, `sources`, `tool_result`, `token`, `done`) |
 | `GET` | `/v1/agent/threads/{thread_id}/history` | Tenant-scoped persisted conversation history from `agent_memory` |
@@ -237,16 +237,16 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 Run the exact same checks enforced by GitHub Actions (`.github/workflows/ci.yml`) plus the live full-stack E2E suite:
 
 ```bash
-make ci        # Runs Ruff lint + 44 Pytest unit tests (12 API + 32 Airflow)
+make ci        # Runs Ruff lint + 51 Pytest unit tests (15 API + 36 Airflow)
 make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart, pruning & enrichment)
 ```
 
 | Suite | Coverage Highlights |
 | :--- | :--- |
 | **Ruff Lint** | `E`, `F`, `I`, `UP`, `B` rules across `api/`, `airflow/`, and `scripts/` |
-| **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, Airflow client (JWT then `/api/v2` dag run, fresh token per call, auth and malformed-token failures as `HTTPError`) |
-| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, L2-normalized mock embeddings, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)`, tenant-scoped enrichment read/write in `VectorRepository`, enrichment agents (mock rules, structured output, refusal error, regex PII floor), review thresholds, asset payload and manual backfill, HITL request and decision, partial-failure trigger rules |
-| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability, multi-agent enrichment |
+| **API Unit Tests (`api/tests/`)** | RLS `set_config` call order before RRF query, mandatory `X-Tenant-ID`, SSE event stream, multi-turn thread persistence, cross-tenant thread isolation, settings reject missing key, Airflow client (JWT then `/api/v2` dag run, fresh token per call, auth and malformed-token failures as `HTTPError`) |
+| **Airflow Unit Tests (`airflow/tests/`)** | SHA-256 determinism, Markdown overlap chunking, multipage PyMuPDF extraction, batched embeddings with injected client, fail-fast on missing key, concurrent functional index creation, dry-run rollback, orphan blob cleanup, autocommit `VACUUM (ANALYZE)`, tenant-scoped enrichment read/write in `VectorRepository`, enrichment agents (structured output, refusal error, regex PII floor, key required), review thresholds, asset payload and manual backfill, HITL request and decision, partial-failure trigger rules |
+| **Full-Stack E2E (`scripts/test_e2e_stack.py`)** | Healthcheck, MinIO seed, Airflow ingestion & SHA-256 deduplication, HTTP + `vtx_app` RLS enforcement, multi-turn SSE chat, persistence across container restart, checkpoint compaction & post-pruning history readability, multi-agent enrichment (enriched or awaiting HITL); requires a real `OPENAI_API_KEY` |
 
 ---
 

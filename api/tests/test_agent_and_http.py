@@ -1,3 +1,5 @@
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -10,10 +12,6 @@ from interfaces.http.app import app, get_agent_service
 
 
 class _FakeEmbedder:
-    @property
-    def is_mock(self) -> bool:
-        return True
-
     async def embed_query(self, text: str) -> list[float]:
         return [0.1, 0.2, 0.3]
 
@@ -38,13 +36,32 @@ class _FakeAirflow:
     def __init__(self) -> None:
         self.triggered_tenants: list[str] = []
 
-    async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]:
+    async def trigger_ingestion(self, tenant_id: str) -> dict[str, Any]:
         self.triggered_tenants.append(tenant_id)
         return {
             "dag_id": "rag_minio_pgvector_ingestion",
             "dag_run_id": f"manual__{tenant_id}",
             "state": "queued",
         }
+
+
+class _FakeLLM:
+    """Roteia por palavra-chave e responde com o numero do turno, como um LLM com tools faria."""
+
+    def __init__(self) -> None:
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    async def _create(self, **kwargs: Any) -> SimpleNamespace:
+        messages = kwargs["messages"]
+        if "tools" in kwargs:
+            last = str(messages[-1]["content"])
+            name = "trigger_reingestion" if "reindex" in last.lower() else "retrieve_context"
+            call = SimpleNamespace(function=SimpleNamespace(name=name, arguments=json.dumps({"query": last})))
+            message = SimpleNamespace(tool_calls=[call], content=None)
+        else:
+            turn = sum(1 for m in messages if m.get("role") == "user")
+            message = SimpleNamespace(tool_calls=None, content=f"Turno {turn}: resposta sintetizada")
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
 
 def _build_service() -> tuple[RagAgentService, _FakeSearchRepo, _FakeAirflow]:
@@ -63,9 +80,8 @@ def _build_service() -> tuple[RagAgentService, _FakeSearchRepo, _FakeAirflow]:
         embedder=_FakeEmbedder(),
         search_repo=repo,
         airflow_client=airflow,
-        openai_api_key="",
+        llm_client=_FakeLLM(),
         llm_model="gpt-4o-mini",
-        use_mock=True,
         checkpointer=MemorySaver(),
     )
     return service, repo, airflow
@@ -140,7 +156,7 @@ async def test_http_search_requires_tenant_header(override_agent_service: RagAge
 
 
 class _UnreachableAirflow:
-    async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]:
+    async def trigger_ingestion(self, tenant_id: str) -> dict[str, Any]:
         raise httpx.ConnectError("down")
 
 
@@ -153,7 +169,6 @@ async def test_ingestion_trigger_returns_502_when_airflow_unreachable() -> None:
             resp = await client.post(
                 "/v1/ingestion/trigger",
                 headers={"X-Tenant-ID": "tenant_alpha"},
-                json={"mock_embeddings": True},
             )
     finally:
         app.state.airflow = previous

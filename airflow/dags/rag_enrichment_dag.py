@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 INDEXED_DOCUMENTS = Asset(name=INDEXED_DOCUMENTS_ASSET)
 
 
-def _agents(cfg: PipelineConfig, doc: dict[str, Any]) -> EnrichmentAgents:
-    return EnrichmentAgents(cfg.openai_api_key, cfg.enrichment_model, cfg.enrichment_max_chars, mock=doc["mock"])
+def _agents(cfg: PipelineConfig) -> EnrichmentAgents:
+    return EnrichmentAgents(cfg.openai_api_key, cfg.enrichment_model, cfg.enrichment_max_chars)
 
 
 def _run(doc: dict[str, Any], agent: str, call: Callable[[], Any], fallback: dict[str, Any]) -> dict[str, Any]:
@@ -99,25 +99,23 @@ def rag_document_enrichment():
 
     @task(max_active_tis_per_dag=4)
     def summarize(doc: dict[str, Any]) -> dict[str, Any]:
-        agents = _agents(PipelineConfig.from_env(), doc)
+        agents = _agents(PipelineConfig.from_env())
         return _run(doc, "summarize", lambda: agents.summarize(doc["text"]), SUMMARY_FALLBACK)
 
     @task(max_active_tis_per_dag=4)
     def classify(doc: dict[str, Any]) -> dict[str, Any]:
-        agents = _agents(PipelineConfig.from_env(), doc)
+        agents = _agents(PipelineConfig.from_env())
         return _run(doc, "classify", lambda: agents.classify(doc["text"]), TOPICS_FALLBACK)
 
     @task(max_active_tis_per_dag=4)
     def review(doc: dict[str, Any]) -> dict[str, Any]:
-        agents = _agents(PipelineConfig.from_env(), doc)
+        agents = _agents(PipelineConfig.from_env())
         return _run(doc, "review", lambda: agents.review(doc["text"]), REVIEW_FALLBACK)
 
     @task
     def merge(parts: tuple) -> dict[str, Any]:
         doc, summary, topics, quality = parts
-        cfg = PipelineConfig.from_env()
-        label = "mock-deterministic" if _agents(cfg, doc).is_mock else cfg.enrichment_model
-        return merge_enrichment(doc, summary, topics, quality, label)
+        return merge_enrichment(doc, summary, topics, quality, PipelineConfig.from_env().enrichment_model)
 
     # Airflow 3 nao mapeia sobre chaves de multiple_outputs; cada lado da particao vira uma task.
     @task(trigger_rule="all_done_min_one_success")

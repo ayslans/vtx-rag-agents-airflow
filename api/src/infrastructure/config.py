@@ -1,4 +1,7 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PLACEHOLDER_KEY_PREFIX = "sk-proj-replace"
 
 
 class Settings(BaseSettings):
@@ -20,6 +23,9 @@ class Settings(BaseSettings):
     def asyncpg_dsn(self) -> str:
         return self.app_database_url.replace("postgresql+asyncpg://", "postgresql://")
 
-    @property
-    def use_mock_llm(self) -> bool:
-        return not self.openai_api_key or self.openai_api_key.startswith("sk-proj-replace")
+    @field_validator("openai_api_key")
+    @classmethod
+    def _require_real_key(cls, value: str) -> str:
+        if not value or value.startswith(PLACEHOLDER_KEY_PREFIX):
+            raise ValueError("OPENAI_API_KEY ausente ou placeholder: a API exige uma chave real")
+        return value

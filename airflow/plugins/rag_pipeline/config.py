@@ -2,6 +2,13 @@ import os
 from dataclasses import dataclass
 
 INDEXED_DOCUMENTS_ASSET = "rag_indexed_documents"
+PLACEHOLDER_KEY_PREFIX = "sk-proj-replace"
+
+
+def require_openai_key(api_key: str) -> str:
+    if not api_key or api_key.startswith(PLACEHOLDER_KEY_PREFIX):
+        raise ValueError("OPENAI_API_KEY ausente ou placeholder: o pipeline exige uma chave real")
+    return api_key
 
 
 @dataclass(frozen=True)

@@ -26,10 +26,10 @@ class AirflowRestClient:
             # Mantem o contrato httpx.HTTPError -> 502 na rota.
             raise httpx.HTTPError("resposta de token do Airflow sem access_token") from exc
 
-    async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]:
+    async def trigger_ingestion(self, tenant_id: str) -> dict[str, Any]:
         token = await self._get_token()
         url = f"{self._api_url}/api/v2/dags/{self._dag_id}/dagRuns"
-        payload = {"logical_date": None, "conf": {"tenant_id": tenant_id, "mock_embeddings": mock_embeddings}}
+        payload = {"logical_date": None, "conf": {"tenant_id": tenant_id}}
         resp = await self._http.post(
             url, json=payload, headers={"Authorization": f"Bearer {token}"}, timeout=15.0
         )

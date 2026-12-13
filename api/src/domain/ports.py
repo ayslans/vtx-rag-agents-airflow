@@ -4,8 +4,6 @@ from domain.entities import RetrievedChunk
 
 
 class EmbeddingPort(Protocol):
-    @property
-    def is_mock(self) -> bool: ...
     async def embed_query(self, text: str) -> list[float]: ...
 
 
@@ -20,4 +18,4 @@ class VectorSearchPort(Protocol):
 
 
 class AirflowTriggerPort(Protocol):
-    async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]: ...
+    async def trigger_ingestion(self, tenant_id: str) -> dict[str, Any]: ...

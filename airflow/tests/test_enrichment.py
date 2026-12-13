@@ -33,30 +33,10 @@ class _FakeOpenAI:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=self._parsed))])
 
 
-def test_agents_are_mock_without_real_key():
-    assert EnrichmentAgents(api_key="sk-proj-replace-me", model="m").is_mock
-
-
-def test_mock_summary_is_deterministic_and_capped():
-    a = EnrichmentAgents(api_key="", model="m")
-    text = "palavra " * 200
-    assert a.summarize(text) == a.summarize(text)
-    assert len(a.summarize(text).summary) <= 280
-
-
-def test_mock_topics_are_top_five_frequent_words():
-    a = EnrichmentAgents(api_key="", model="m")
-    # regra: palavras com 5+ letras, minusculas, ordem (-contagem, palavra)
-    text = "Tenant tenant tenant tenant airflow airflow airflow pgvector pgvector hybrid chunk de de de"
-    assert a.classify(text).topics == ["tenant", "airflow", "pgvector", "chunk", "hybrid"]
-
-
-def test_mock_review_flags_email_and_cpf():
-    a = EnrichmentAgents(api_key="", model="m")
-    assert a.review("contato: ana@exemplo.com").contains_pii
-    assert a.review("CPF 123.456.789-09").contains_pii
-    assert not a.review("texto sem dados pessoais").contains_pii
-    assert a.review("qualquer").confidence == 0.9
+@pytest.mark.parametrize("key", ["", "sk-proj-replace-me"])
+def test_agents_refuse_missing_or_placeholder_key(key):
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        EnrichmentAgents(api_key=key, model="m")
 
 
 def test_empty_text_never_calls_llm():
@@ -135,16 +115,14 @@ def test_build_indexed_event_keeps_only_indexed():
         {"tenant_id": "t1", "status": "indexed", "doc_id": "d1", "key": "k", "chunks": 3},
         {"tenant_id": "t1", "status": "skipped", "key": "k2", "chunks": 0},
     ]
-    assert build_indexed_event(results, mock=True) == {"documents": [{"tenant_id": "t1", "doc_id": "d1"}], "mock": True}
+    assert build_indexed_event(results) == {"documents": [{"tenant_id": "t1", "doc_id": "d1"}]}
 
 
 def test_flatten_asset_extras_dedupes_across_events():
-    e1 = {"documents": [{"tenant_id": "t", "doc_id": "d1"}], "mock": True}
-    e2 = {"documents": [{"tenant_id": "t", "doc_id": "d1"}, {"tenant_id": "t", "doc_id": "d2"}], "mock": False}
-    assert flatten_asset_extras([e1, e2]) == [
-        {"tenant_id": "t", "doc_id": "d1", "mock": True},
-        {"tenant_id": "t", "doc_id": "d2", "mock": False},
-    ]
+    e1 = {"documents": [{"tenant_id": "t", "doc_id": "d1"}]}
+    # chave legada "mock" de eventos antigos e ignorada
+    e2 = {"documents": [{"tenant_id": "t", "doc_id": "d1"}, {"tenant_id": "t", "doc_id": "d2"}], "mock": True}
+    assert flatten_asset_extras([e1, e2]) == [{"tenant_id": "t", "doc_id": "d1"}, {"tenant_id": "t", "doc_id": "d2"}]
     assert flatten_asset_extras([{}]) == []
 
 
@@ -183,8 +161,8 @@ def test_build_review_request_carries_document_context():
 
 
 def test_documents_from_conf_flattens_manual_backfill():
-    conf = {"documents": [{"tenant_id": "t", "doc_id": "d1"}, {"tenant_id": "t", "doc_id": "d1"}], "mock": True}
-    assert documents_from_conf(conf) == [{"tenant_id": "t", "doc_id": "d1", "mock": True}]
+    conf = {"documents": [{"tenant_id": "t", "doc_id": "d1"}, {"tenant_id": "t", "doc_id": "d1"}]}
+    assert documents_from_conf(conf) == [{"tenant_id": "t", "doc_id": "d1"}]
     assert documents_from_conf({}) == []
     assert documents_from_conf(None) == []
 

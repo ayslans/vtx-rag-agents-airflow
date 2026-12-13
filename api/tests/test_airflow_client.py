@@ -22,14 +22,14 @@ def _build(auth_status: int = 200) -> tuple[AirflowRestClient, list[httpx.Reques
 async def test_trigger_ingestion_gets_token_then_posts_v2_dag_run() -> None:
     client, calls = _build()
 
-    result = await client.trigger_ingestion("tenant_alpha", mock_embeddings=True)
+    result = await client.trigger_ingestion("tenant_alpha")
 
     assert [r.url.path for r in calls] == ["/auth/token", "/api/v2/dags/dag_x/dagRuns"]
     assert json.loads(calls[0].content) == {"username": "u", "password": "p"}
     assert calls[1].headers["Authorization"] == "Bearer tok"
     assert json.loads(calls[1].content) == {
         "logical_date": None,
-        "conf": {"tenant_id": "tenant_alpha", "mock_embeddings": True},
+        "conf": {"tenant_id": "tenant_alpha"},
     }
     assert result == {"dag_id": "dag_x", "dag_run_id": "r1", "state": "queued"}
 

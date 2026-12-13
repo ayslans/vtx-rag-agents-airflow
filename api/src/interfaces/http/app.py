@@ -7,6 +7,7 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from openai import AsyncOpenAI
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -22,7 +23,6 @@ from interfaces.http.schemas import (
     SearchResponse,
     ThreadHistoryResponse,
     ThreadMessage,
-    TriggerIngestionRequest,
 )
 
 
@@ -74,11 +74,12 @@ async def lifespan(app: FastAPI):
     await _ensure_checkpoint_pruning_index(checkpoint_pool)
 
     http_client = httpx.AsyncClient()
+    llm_client = AsyncOpenAI(api_key=settings.openai_api_key)
     embedder = AsyncEmbedder(
         api_key=settings.openai_api_key,
         model=settings.embedding_model,
         dimensions=settings.embedding_dimensions,
-        mock=settings.use_mock_llm,
+        client=llm_client,
     )
     search_repo = AsyncPgHybridSearchRepository(pool)
     airflow_client = AirflowRestClient(
@@ -97,9 +98,8 @@ async def lifespan(app: FastAPI):
         embedder=embedder,
         search_repo=search_repo,
         airflow_client=airflow_client,
-        openai_api_key=settings.openai_api_key,
+        llm_client=llm_client,
         llm_model=settings.llm_model,
-        use_mock=settings.use_mock_llm,
         checkpointer=checkpointer,
     )
     try:
@@ -125,14 +125,10 @@ def get_agent_service(request: Request) -> RagAgentService:
 
 
 @app.get("/health")
-async def health(request: Request) -> dict[str, str | bool]:
+async def health(request: Request) -> dict[str, str]:
     async with request.app.state.pool.acquire() as conn:
         await conn.fetchval("SELECT 1")
-    return {
-        "status": "ok",
-        "mock_mode": request.app.state.settings.use_mock_llm,
-        "checkpointer": "postgres",
-    }
+    return {"status": "ok", "checkpointer": "postgres"}
 
 
 @app.post("/v1/search", response_model=SearchResponse)
@@ -194,14 +190,10 @@ async def thread_history(
 
 @app.post("/v1/ingestion/trigger")
 async def trigger_ingestion(
-    body: TriggerIngestionRequest,
     request: Request,
     tenant_id: str = Depends(require_tenant),
 ) -> dict:
     try:
-        return await request.app.state.airflow.trigger_ingestion(
-            tenant_id=tenant_id,
-            mock_embeddings=body.mock_embeddings,
-        )
+        return await request.app.state.airflow.trigger_ingestion(tenant_id=tenant_id)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Airflow API error: {exc}") from exc
