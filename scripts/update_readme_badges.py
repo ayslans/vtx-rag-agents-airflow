@@ -21,6 +21,7 @@ BADGES = [
     ("PostgreSQL", "4169E1", "docker-compose.yml", r"pgvector/pgvector:pg(\d+)", "{}"),
     ("pgAdmin 4", "336791", "docker-compose.yml", r"dpage/pgadmin4:(\S+)", "{}"),
     ("Ruff", "D7FF64", ".github/workflows/ci.yml", r"ruff==(\S+)", "{}"),
+    ("Jenkins", "D24939", "infra/jenkins/Dockerfile", r"jenkins/jenkins:([\d.]+)-lts", "{}"),
 ]
 
 

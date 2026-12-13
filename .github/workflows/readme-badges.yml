@@ -9,6 +9,7 @@ on:
       - airflow/Dockerfile
       - airflow/requirements.txt
       - docker-compose.yml
+      - infra/jenkins/Dockerfile
       - .github/workflows/ci.yml
       - scripts/update_readme_badges.py
   workflow_dispatch:

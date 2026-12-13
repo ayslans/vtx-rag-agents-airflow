@@ -25,6 +25,7 @@
 **Infraestrutura e qualidade**
 ![Docker Compose](https://img.shields.io/badge/Docker%20Compose-local%20stack-2496ED?logo=docker&logoColor=white)
 ![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CI-2088FF?logo=githubactions&logoColor=white)
+![Jenkins](https://img.shields.io/badge/Jenkins-2.580.3-D24939?logo=jenkins&logoColor=white)
 ![Dependabot](https://img.shields.io/badge/Dependabot-weekly-025E8C?logo=dependabot&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.8.6-D7FF64?logo=ruff&logoColor=black)
 ![Pytest](https://img.shields.io/badge/Pytest-unit%20%2B%20E2E-0A9EDC?logo=pytest&logoColor=white)
@@ -293,6 +294,7 @@ make dag-prune RETENTION=30 KEEP_LAST=2 DRY_RUN=false
 | **MinIO Console** | `http://127.0.0.1:9001` | `minioadmin` / `minioadmin_change_me` |
 | **MinIO S3 API** | `http://127.0.0.1:9000` | `minioadmin` / `minioadmin_change_me` |
 | **PostgreSQL (`pgvector`)** | `127.0.0.1:5632` | `vtx_admin` / `vtx_secret_change_me` (`vtx_app` for API) |
+| **Jenkins** (opcional, `make jenkins-up`) | `http://127.0.0.1:8090` | `admin` / `JENKINS_ADMIN_PASSWORD` |
 
 ### pgAdmin (BI, somente leitura)
 
@@ -327,6 +329,31 @@ make test-e2e  # Validates live Docker stack (MinIO, Airflow, RLS, SSE, restart,
 ```
 
 GitHub Actions also runs `dbt parse` on `airflow/dbt/rag_metrics` (job `dbt-parse`, no database needed).
+
+### Jenkins local (opcional)
+
+O `Jenkinsfile` na raiz executa o mesmo CI do GitHub Actions e acrescenta o build das imagens Docker. Os comandos vêm do Makefile, então os dois CIs não divergem.
+
+| Stage | O que roda |
+| :--- | :--- |
+| Setup | `make venv` com Python 3.11 e `ruff==0.8.6` (mesmo pin do `ci.yml`) |
+| Lint | `make lint` |
+| Testes (em paralelo) | `make test-api` e `make test-airflow`, com relatório JUnit publicado no build |
+| dbt parse | `make dbt-parse` (venv `.dbt-venv` com os pins da imagem do Airflow) |
+| Build das imagens | `docker build` de `airflow/` e `api/` com a tag `:jenkins`; pulado se o socket do Docker não estiver disponível |
+
+Para usar o Jenkins já configurado como código (`infra/jenkins/`):
+
+```bash
+make jenkins-up   # profile ci do compose; não sobe com make up
+```
+
+- Acesse `http://127.0.0.1:8090` (porta `JENKINS_PORT`) com o usuário `admin` e a senha `JENKINS_ADMIN_PASSWORD` do `.env`, gerada por `make env`. Sem a senha, o container não sobe. Acesso anônimo é negado.
+- O job `vtx-rag-ci` é criado pelo JCasC (`infra/jenkins/casc.yaml`). Ele verifica a `main` de `JENKINS_REPO_URL` a cada 5 minutos e também pode ser disparado pela interface.
+- Imagem, plugins, uv e Docker CLI têm versão fixa em `infra/jenkins/Dockerfile` e `plugins.txt`.
+- O Jenkins monta `/var/run/docker.sock` para construir as imagens. Isso dá a ele acesso equivalente a root no host: use só em ambiente local. `DOCKER_GID` no `.env` precisa ser o grupo do socket (`stat -c %g /var/run/docker.sock`); `make env` preenche.
+- `.env` anterior a esta versão: acrescente `JENKINS_PORT=8090`, `JENKINS_ADMIN_PASSWORD` (ex.: `openssl rand -hex 24`) e `DOCKER_GID`.
+- O E2E não roda no Jenkins: ele exige a `OPENAI_API_KEY` e gera custo de API.
 
 | Suite | Coverage Highlights |
 | :--- | :--- |
