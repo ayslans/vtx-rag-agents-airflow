@@ -137,14 +137,14 @@ def run_e2e() -> None:
 
     with httpx.Client() as client:
         # 1. Healthcheck
-        log_step("1/7 Validating FastAPI health & checkpointer")
+        log_step("1/8 Validating FastAPI health & checkpointer")
         health = wait_for_api_health(client, api_url)
         assert health.get("status") == "ok", f"Unexpected health: {health}"
         assert health.get("checkpointer") == "postgres", f"Expected postgres checkpointer: {health}"
         log_pass(f"API healthy at {api_url} (mock_mode={health.get('mock_mode')})")
 
         # 2. Seed MinIO
-        log_step("2/7 Seeding multi-tenant sample files into MinIO")
+        log_step("2/8 Seeding multi-tenant sample files into MinIO")
         seed_script = (ROOT_DIR / "scripts" / "seed_minio_samples.py").read_bytes()
         subprocess.run(
             ["docker", "compose", "exec", "-T", "airflow-scheduler", "python", "-"],
@@ -155,7 +155,7 @@ def run_e2e() -> None:
         log_pass("Sample PDF (tenant_alpha) and Markdown (tenant_beta) uploaded to MinIO")
 
         # 3. Airflow Ingestion + SHA-256 Deduplication
-        log_step("3/7 Running Airflow ingestion DAG & validating SHA-256 deduplication")
+        log_step("3/8 Running Airflow ingestion DAG & validating SHA-256 deduplication")
         token = get_airflow_token(client, airflow_url, airflow_user, airflow_pass)
         airflow_headers = {"Authorization": f"Bearer {token}"}
         unpause_dag(client, airflow_url, airflow_headers, "rag_minio_pgvector_ingestion")
@@ -175,6 +175,8 @@ def run_e2e() -> None:
             docs_after_first = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM document_chunks WHERE tenant_id IN ('tenant_alpha', 'tenant_beta')")
             chunks_after_first = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM documents WHERE status = 'indexed'")
+            indexed_after_first = int(cur.fetchone()[0])
 
         assert docs_after_first >= 2, f"Expected >= 2 documents, got {docs_after_first}"
         assert chunks_after_first >= 3, f"Expected >= 3 chunks, got {chunks_after_first}"
@@ -201,7 +203,7 @@ def run_e2e() -> None:
         log_pass(f"Run 2 deduplicated cleanly ({run_2_id}): counts unchanged")
 
         # 4. Hybrid Search + RLS Enforcement
-        log_step("4/7 Validating Hybrid Search (RRF) & strict RLS multi-tenant isolation")
+        log_step("4/8 Validating Hybrid Search (RRF) & strict RLS multi-tenant isolation")
         missing_hdr = client.post(f"{api_url}/v1/search", json={"query": "HNSW", "top_k": 3}, timeout=15.0)
         assert missing_hdr.status_code == 400, f"Expected 400 without X-Tenant-ID, got {missing_hdr.status_code}"
 
@@ -243,7 +245,7 @@ def run_e2e() -> None:
         log_pass("RLS enforced at HTTP and PostgreSQL (vtx_app) levels with zero cross-tenant leakage")
 
         # 5. LangGraph SSE Multi-turn Chat + Thread Isolation
-        log_step(f"5/7 Running multi-turn LangGraph SSE chat (thread_id={thread_id})")
+        log_step(f"5/8 Running multi-turn LangGraph SSE chat (thread_id={thread_id})")
         ev1, txt1 = send_sse_chat(client, api_url, "tenant_alpha", "Como funciona o indice HNSW?", thread_id)
         assert "sources" in ev1 and "token" in ev1 and ev1[-1] == "done", f"Unexpected SSE turn 1: {ev1}"
         assert txt1, "Empty token stream on turn 1"
@@ -270,7 +272,7 @@ def run_e2e() -> None:
         log_pass("Multi-turn SSE succeeded (4 messages persisted for tenant_alpha; 0 visible to tenant_beta)")
 
         # 6. Persistence Across Container Restart
-        log_step("6/7 Restarting FastAPI container & validating PostgresSaver persistence")
+        log_step("6/8 Restarting FastAPI container & validating PostgresSaver persistence")
         subprocess.run(["docker", "compose", "restart", "api"], cwd=ROOT_DIR, check=True)
         wait_for_api_health(client, api_url)
 
@@ -284,7 +286,7 @@ def run_e2e() -> None:
         log_pass("Persisted LangGraph history survived `docker compose restart api` intact")
 
         # 7. Checkpoint Pruning DAG + Post-compaction Readability
-        log_step("7/7 Running agent_memory pruning DAG & verifying post-compaction integrity")
+        log_step("7/8 Running agent_memory pruning DAG & verifying post-compaction integrity")
         with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT COUNT(*) FROM agent_memory.checkpoints WHERE thread_id = %s",
@@ -335,7 +337,26 @@ def run_e2e() -> None:
             f"Pruning compacted checkpoints ({before_prune} -> {after_prune}) and preserved full thread history"
         )
 
-    print("\nALL 7 E2E CHECKS PASSED!")
+        # 8. Multi-agent enrichment DAG (triggered by the ingestion Asset)
+        log_step("8/8 Validating multi-agent enrichment")
+        enrich_url = f"{airflow_url}/api/v2/dags/rag_document_enrichment"
+        dag_resp = client.get(enrich_url, headers=airflow_headers, timeout=15.0)
+        dag_resp.raise_for_status()
+        assert dag_resp.json()["is_paused"] is False, "enrichment DAG is paused; Asset events would not trigger it"
+
+        deadline = time.monotonic() + 120
+        enriched = 0
+        while time.monotonic() < deadline:
+            with psycopg.connect(admin_dsn) as conn, conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM documents WHERE metadata ? 'enrichment'")
+                enriched = int(cur.fetchone()[0])
+            if enriched >= indexed_after_first:
+                break
+            time.sleep(3.0)
+        assert enriched >= indexed_after_first, f"Expected >= {indexed_after_first} enriched docs, got {enriched}"
+        log_pass(f"Enrichment DAG active and {enriched}/{indexed_after_first} documents enriched")
+
+    print("\nALL 8 E2E CHECKS PASSED!")
 
 
 if __name__ == "__main__":
