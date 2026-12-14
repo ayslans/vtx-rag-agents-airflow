@@ -1,5 +1,5 @@
 apache-airflow-providers-fab==3.12.0
-boto3==1.44.22
+boto3==1.44.23
 pymupdf==2.2
 openai==3.66.0
 psycopg2-binary==2.9.13
