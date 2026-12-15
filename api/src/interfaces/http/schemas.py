@@ -28,6 +28,17 @@ class ChatRequest(BaseModel):
     thread_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class ChatCompletionMessage(BaseModel):
+    role: str
+    content: str | list[dict[str, Any]]
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str = Field(..., max_length=128)
+    messages: list[ChatCompletionMessage] = Field(..., min_length=1, max_length=200)
+    stream: bool = False
+
+
 class ThreadMessage(BaseModel):
     role: str
     content: str
