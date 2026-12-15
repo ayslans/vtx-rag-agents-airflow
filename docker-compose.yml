@@ -12,10 +12,13 @@ x-airflow-common: &airflow-common
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
     RAG_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     MINIO_ENDPOINT: http://minio:9000
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/plugins:/opt/airflow/plugins
     - ./airflow/logs:/opt/airflow/logs
+    - ./conhecimento:/opt/airflow/conhecimento:ro
   depends_on:
     postgres:
       condition: service_healthy
@@ -144,6 +147,8 @@ services:
         condition: service_completed_successfully
 
   api:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: ./api
       dockerfile: Dockerfile

@@ -22,11 +22,15 @@ class RagAgentService:
         llm_model: str,
         use_mock: bool,
         checkpointer: BaseCheckpointSaver | None = None,
+        llm_base_url: str | None = None,
+        llm_provider: str = "openai",
+        local_sync_dag_id: str = "rag_knowledge_folder_sync",
     ) -> None:
         self._embedder = embedder
         self._search_repo = search_repo
         self._use_mock = use_mock
-        self._llm = None if use_mock else AsyncOpenAI(api_key=openai_api_key)
+        self._provider = "mock" if use_mock else llm_provider.lower()
+        self._llm = None if use_mock else AsyncOpenAI(api_key=openai_api_key, base_url=llm_base_url)
         self._checkpointer = checkpointer or MemorySaver()
         self._graph = build_rag_agent_graph(
             embedder=embedder,
@@ -36,6 +40,7 @@ class RagAgentService:
             llm_model=llm_model,
             use_mock=use_mock,
             checkpointer=self._checkpointer,
+            local_sync_dag_id=local_sync_dag_id,
         )
 
     @staticmethod
@@ -67,11 +72,15 @@ class RagAgentService:
             "top_k": top_k,
             "intent": "",
             "search_query": message,
+            "attempts": 0,
+            "sufficient": False,
             "sources": [],
             "tool_result": None,
         }
 
-        yield AgentStreamEvent("status", {"step": "Iniciando grafo LangGraph...", "thread_id": resolved_thread})
+        yield AgentStreamEvent(
+            "status", {"step": "Iniciando agente autonomo LangGraph...", "thread_id": resolved_thread}
+        )
 
         async for update in self._graph.astream(initial_input, config=config, stream_mode="updates"):
             for node_name, delta in update.items():
@@ -84,9 +93,9 @@ class RagAgentService:
                             await asyncio.sleep(0.01)
                     else:
                         step_label = (
-                            "Acionando DAG no Apache Airflow..."
+                            "Acionando sincronizacao no Apache Airflow..."
                             if intent == "trigger_reingestion"
-                            else "Executando busca hibrida RRF com RLS..."
+                            else f"Buscando contexto em pgvector: '{delta.get('search_query', '')}'"
                         )
                         yield AgentStreamEvent("status", {"step": step_label})
 
@@ -96,6 +105,12 @@ class RagAgentService:
                         for item in delta.get("sources", [])
                     ]
                     yield AgentStreamEvent("sources", {"items": public_sources})
+
+                elif node_name == "evaluate_context" and not delta.get("sufficient", True):
+                    yield AgentStreamEvent(
+                        "status",
+                        {"step": f"Contexto insuficiente; refinando busca para '{delta.get('search_query', '')}'..."},
+                    )
 
                 elif node_name == "trigger_reingestion":
                     yield AgentStreamEvent(
@@ -112,7 +127,7 @@ class RagAgentService:
         yield AgentStreamEvent(
             "done",
             {
-                "mode": "mock" if self._use_mock else "openai",
+                "mode": self._provider,
                 "tenant_id": tenant_id,
                 "thread_id": resolved_thread,
             },

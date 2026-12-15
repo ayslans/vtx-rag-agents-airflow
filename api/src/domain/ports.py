@@ -20,4 +20,9 @@ class VectorSearchPort(Protocol):
 
 
 class AirflowTriggerPort(Protocol):
-    async def trigger_ingestion(self, tenant_id: str, mock_embeddings: bool = False) -> dict[str, Any]: ...
+    async def trigger_ingestion(
+        self,
+        tenant_id: str,
+        mock_embeddings: bool = False,
+        dag_id: str | None = None,
+    ) -> dict[str, Any]: ...

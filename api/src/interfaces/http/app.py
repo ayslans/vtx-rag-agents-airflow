@@ -75,10 +75,12 @@ async def lifespan(app: FastAPI):
 
     http_client = httpx.AsyncClient()
     embedder = AsyncEmbedder(
-        api_key=settings.openai_api_key,
-        model=settings.embedding_model,
+        api_key=settings.effective_api_key,
+        model=settings.active_embedding_model,
         dimensions=settings.embedding_dimensions,
         mock=settings.use_mock_llm,
+        provider=settings.active_provider,
+        base_url=settings.effective_base_url,
     )
     search_repo = AsyncPgHybridSearchRepository(pool)
     airflow_client = AirflowRestClient(
@@ -97,10 +99,13 @@ async def lifespan(app: FastAPI):
         embedder=embedder,
         search_repo=search_repo,
         airflow_client=airflow_client,
-        openai_api_key=settings.openai_api_key,
-        llm_model=settings.llm_model,
+        openai_api_key=settings.effective_api_key,
+        llm_model=settings.active_llm_model,
         use_mock=settings.use_mock_llm,
         checkpointer=checkpointer,
+        llm_base_url=settings.effective_base_url,
+        llm_provider=settings.active_provider,
+        local_sync_dag_id=settings.airflow_local_sync_dag_id,
     )
     try:
         yield
@@ -128,9 +133,13 @@ def get_agent_service(request: Request) -> RagAgentService:
 async def health(request: Request) -> dict[str, str | bool]:
     async with request.app.state.pool.acquire() as conn:
         await conn.fetchval("SELECT 1")
+    cfg = request.app.state.settings
     return {
         "status": "ok",
-        "mock_mode": request.app.state.settings.use_mock_llm,
+        "provider": "mock" if cfg.use_mock_llm else cfg.active_provider,
+        "llm_model": cfg.active_llm_model,
+        "embedding_model": cfg.active_embedding_model,
+        "mock_mode": cfg.use_mock_llm,
         "checkpointer": "postgres",
     }
 

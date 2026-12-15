@@ -25,13 +25,48 @@ class VectorRepository:
         finally:
             conn.close()
 
-    def hash_exists(self, tenant_id: str, content_hash: str) -> bool:
+    def hash_exists(
+        self, tenant_id: str, content_hash: str, embedding_model: str | None = None
+    ) -> bool:
         with self._transaction(tenant_id) as cur:
-            cur.execute(
-                "SELECT 1 FROM documents WHERE tenant_id = %s AND content_hash = %s LIMIT 1",
-                (tenant_id, content_hash),
-            )
+            if embedding_model:
+                cur.execute(
+                    """
+                    SELECT 1 FROM documents
+                    WHERE tenant_id = %s
+                      AND content_hash = %s
+                      AND metadata->>'embedding_model' = %s
+                    LIMIT 1
+                    """,
+                    (tenant_id, content_hash, embedding_model),
+                )
+            else:
+                cur.execute(
+                    "SELECT 1 FROM documents WHERE tenant_id = %s AND content_hash = %s LIMIT 1",
+                    (tenant_id, content_hash),
+                )
             return cur.fetchone() is not None
+
+    def delete_missing_sources(
+        self, tenant_id: str, uri_prefix: str, active_uris: list[str]
+    ) -> int:
+        with self._transaction(tenant_id) as cur:
+            if active_uris:
+                cur.execute(
+                    """
+                    DELETE FROM documents
+                    WHERE tenant_id = %s
+                      AND source_uri LIKE %s
+                      AND NOT (source_uri = ANY(%s))
+                    """,
+                    (tenant_id, f"{uri_prefix}%", active_uris),
+                )
+            else:
+                cur.execute(
+                    "DELETE FROM documents WHERE tenant_id = %s AND source_uri LIKE %s",
+                    (tenant_id, f"{uri_prefix}%"),
+                )
+            return cur.rowcount
 
     def upsert_document(
         self,

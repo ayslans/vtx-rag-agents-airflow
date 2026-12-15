@@ -5,26 +5,42 @@ import struct
 from openai import AsyncOpenAI
 
 
+def align_dimensions(vec: list[float], target_dims: int) -> list[float]:
+    if len(vec) == target_dims:
+        return vec
+    aligned = vec[:target_dims] if len(vec) > target_dims else vec + [0.0] * (target_dims - len(vec))
+    norm = math.sqrt(sum(v * v for v in aligned)) or 1.0
+    return [v / norm for v in aligned]
+
+
 class AsyncEmbedder:
-    def __init__(self, api_key: str, model: str, dimensions: int, mock: bool) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        dimensions: int,
+        mock: bool,
+        provider: str = "openai",
+        base_url: str | None = None,
+    ) -> None:
         self._model = model
         self._dimensions = dimensions
         self._mock = mock
-        self._client = None if mock else AsyncOpenAI(api_key=api_key)
+        self._provider = provider.lower()
+        self._client = None if mock else AsyncOpenAI(api_key=api_key, base_url=base_url)
 
     @property
     def is_mock(self) -> bool:
         return self._mock
 
     async def embed_query(self, text: str) -> list[float]:
-        if self._mock:
+        if self._mock or self._client is None:
             return self._mock_vector(text)
-        resp = await self._client.embeddings.create(
-            model=self._model,
-            input=text,
-            dimensions=self._dimensions,
-        )
-        return resp.data[0].embedding
+        kwargs: dict = {"model": self._model, "input": text}
+        if self._provider != "ollama":
+            kwargs["dimensions"] = self._dimensions
+        resp = await self._client.embeddings.create(**kwargs)
+        return align_dimensions(resp.data[0].embedding, self._dimensions)
 
     def _mock_vector(self, text: str) -> list[float]:
         values: list[float] = []
