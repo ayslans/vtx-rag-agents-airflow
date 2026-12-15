@@ -11,7 +11,11 @@ class Settings(BaseSettings):
     airflow_dag_id: str = "rag_minio_pgvector_ingestion"
     airflow_local_sync_dag_id: str = "rag_knowledge_folder_sync"
 
-    llm_provider: str = "ollama"
+    knowledge_dir: str = "/opt/airflow/conhecimento"
+    default_tenant: str = "local"
+    openai_compat_api_key: str = ""
+
+    llm_provider: str = "mock"
     llm_base_url: str = "http://host.docker.internal:11434/v1"
     ollama_llm_model: str = "qwen2.5:7b"
     ollama_embedding_model: str = "nomic-embed-text"

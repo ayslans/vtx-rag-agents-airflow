@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
@@ -15,6 +15,8 @@ from infrastructure.airflow_client import AirflowRestClient
 from infrastructure.config import Settings
 from infrastructure.embeddings import AsyncEmbedder
 from infrastructure.postgres_search import AsyncPgHybridSearchRepository
+from interfaces.http import openai_compat
+from interfaces.http.deps import get_agent_service, require_tenant
 from interfaces.http.schemas import (
     ChatRequest,
     SearchHit,
@@ -118,15 +120,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="VTX RAG Agents API", version="0.2.0", lifespan=lifespan)
 
 
-def require_tenant(x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID")) -> str:
-    tenant = (x_tenant_id or "").strip()
-    if not tenant:
-        raise HTTPException(status_code=400, detail="Header 'X-Tenant-ID' is required.")
-    return tenant
-
-
-def get_agent_service(request: Request) -> RagAgentService:
-    return request.app.state.agent_service
+app.include_router(openai_compat.router)
 
 
 @app.get("/health")
