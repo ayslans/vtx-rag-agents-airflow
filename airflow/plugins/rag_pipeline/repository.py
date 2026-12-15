@@ -25,6 +25,19 @@ class VectorRepository:
         finally:
             conn.close()
 
+    def list_local_tenants(self, uri_prefix: str) -> list[str]:
+        # Sem set_config de proposito: conexao superusuario precisa enxergar todos os tenants.
+        conn = psycopg2.connect(self._db_url)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT DISTINCT tenant_id FROM documents WHERE source_uri LIKE %s ORDER BY tenant_id",
+                    (f"{uri_prefix}%",),
+                )
+                return [row[0] for row in cur.fetchall()]
+        finally:
+            conn.close()
+
     def hash_exists(
         self, tenant_id: str, content_hash: str, embedding_model: str | None = None
     ) -> bool:

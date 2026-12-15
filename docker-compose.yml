@@ -18,7 +18,7 @@ x-airflow-common: &airflow-common
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/plugins:/opt/airflow/plugins
     - ./airflow/logs:/opt/airflow/logs
-    - ./conhecimento:/opt/airflow/conhecimento:ro
+    - ${LEARNING_FILES_DIR:-./conhecimento}:/opt/airflow/conhecimento:ro
   depends_on:
     postgres:
       condition: service_healthy

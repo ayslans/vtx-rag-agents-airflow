@@ -16,7 +16,7 @@ KEEP_LAST ?= 10
 DRY_RUN   ?= true
 
 .PHONY: help env venv build up down restart ps logs reset db-shell \
-	    seed dags-sync dag-ingest dag-prune \
+	    seed dags-sync dag-ingest dag-sync-folder dag-prune \
 	    lint lint-fix test-api test-airflow test test-e2e ci
 
 help: ## Lista os comandos disponíveis
@@ -71,6 +71,11 @@ dags-sync: ## Resserializa DAGs no Airflow e verifica erros de importação
 dag-ingest: ## Dispara a DAG de ingestão (ex: make dag-ingest TENANT=tenant_alpha MOCK=true)
 	docker compose exec airflow-scheduler airflow dags unpause rag_minio_pgvector_ingestion
 	docker compose exec airflow-scheduler airflow dags trigger rag_minio_pgvector_ingestion \
+	  --conf '{"tenant_id": "$(TENANT)", "mock_embeddings": $(MOCK)}'
+
+dag-sync-folder: ## Dispara a sincronizacao da pasta de aprendizado (ex: make dag-sync-folder TENANT=local)
+	docker compose exec airflow-scheduler airflow dags unpause rag_knowledge_folder_sync
+	docker compose exec airflow-scheduler airflow dags trigger rag_knowledge_folder_sync \
 	  --conf '{"tenant_id": "$(TENANT)", "mock_embeddings": $(MOCK)}'
 
 dag-prune: ## Dispara a DAG de pruning de checkpoints (ex: make dag-prune KEEP_LAST=5 DRY_RUN=false)

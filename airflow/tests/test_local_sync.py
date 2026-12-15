@@ -2,7 +2,7 @@ import math
 from pathlib import Path
 
 from rag_pipeline.embeddings import align_dimensions
-from rag_pipeline.local_sync import discover_local_knowledge
+from rag_pipeline.local_sync import check_knowledge_dir, discover_local_knowledge, plan_reconciliation
 
 
 def test_discover_local_knowledge_maps_subfolders_to_tenants(tmp_path: Path) -> None:
@@ -25,6 +25,48 @@ def test_discover_local_knowledge_maps_subfolders_to_tenants(tmp_path: Path) -> 
 
     filtered = discover_local_knowledge(str(tmp_path), tenant_filter="financeiro")
     assert [d["filename"] for d in filtered] == ["balanco.txt"]
+
+
+def test_check_knowledge_dir_reports_missing(tmp_path: Path) -> None:
+    assert "nao existe" in check_knowledge_dir(str(tmp_path / "ausente"))
+
+
+def test_check_knowledge_dir_reports_file_instead_of_dir(tmp_path: Path) -> None:
+    f = tmp_path / "arquivo.md"
+    f.write_text("x", encoding="utf-8")
+    assert "nao e um diretorio" in check_knowledge_dir(str(f))
+
+
+def test_check_knowledge_dir_accepts_readable_dir(tmp_path: Path) -> None:
+    assert check_knowledge_dir(str(tmp_path)) is None
+
+
+def test_plan_reconciliation_skips_when_no_files() -> None:
+    assert plan_reconciliation([], tenant_filter="financeiro", known_tenants=["financeiro"]) == {}
+    assert plan_reconciliation([], tenant_filter="all", known_tenants=["financeiro"]) == {}
+
+
+def test_plan_reconciliation_groups_uris_and_keeps_filtered_tenant() -> None:
+    docs = [{"tenant_id": "local", "source_uri": "file://conhecimento/a.md"}]
+    assert plan_reconciliation(docs, tenant_filter="all", known_tenants=[]) == {
+        "local": ["file://conhecimento/a.md"]
+    }
+    assert plan_reconciliation(docs, tenant_filter="financeiro", known_tenants=[]) == {
+        "local": ["file://conhecimento/a.md"],
+        "financeiro": [],
+    }
+
+
+def test_plan_reconciliation_includes_known_tenant_without_files() -> None:
+    docs = [{"tenant_id": "local", "source_uri": "file://conhecimento/a.md"}]
+    plan = plan_reconciliation(docs, tenant_filter="all", known_tenants=["local", "financeiro"])
+    assert plan == {"local": ["file://conhecimento/a.md"], "financeiro": []}
+
+
+def test_plan_reconciliation_known_tenants_respect_filter() -> None:
+    docs = [{"tenant_id": "local", "source_uri": "file://conhecimento/a.md"}]
+    plan = plan_reconciliation(docs, tenant_filter="local", known_tenants=["local", "financeiro"])
+    assert plan == {"local": ["file://conhecimento/a.md"]}
 
 
 def test_align_dimensions_preserves_cosine_similarity() -> None:

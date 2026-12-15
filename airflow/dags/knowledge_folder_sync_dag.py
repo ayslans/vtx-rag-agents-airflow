@@ -4,13 +4,19 @@ from pathlib import Path
 from typing import Any
 
 from airflow.decorators import dag, task
+from airflow.exceptions import AirflowFailException
 from airflow.models.param import Param
 from airflow.operators.python import get_current_context
 
 from rag_pipeline.chunking import chunk_document, compute_sha256
 from rag_pipeline.config import PipelineConfig
 from rag_pipeline.embeddings import BatchEmbedder
-from rag_pipeline.local_sync import discover_local_knowledge
+from rag_pipeline.local_sync import (
+    LOCAL_SUPPORTED_EXTENSIONS,
+    check_knowledge_dir,
+    discover_local_knowledge,
+    plan_reconciliation,
+)
 from rag_pipeline.repository import VectorRepository
 
 logger = logging.getLogger(__name__)
@@ -40,11 +46,19 @@ def rag_knowledge_folder_sync():
         ctx = get_current_context()
         tenant_id = str(ctx["params"]["tenant_id"])
         cfg = PipelineConfig.from_env()
+        if error := check_knowledge_dir(cfg.knowledge_dir):
+            raise AirflowFailException(error)
         docs = discover_local_knowledge(
             root_dir=cfg.knowledge_dir,
             default_tenant=cfg.default_tenant,
             tenant_filter=tenant_id,
         )
+        if not docs:
+            logger.warning(
+                "Pasta de aprendizado %s sem arquivos suportados (%s)",
+                cfg.knowledge_dir,
+                ", ".join(LOCAL_SUPPORTED_EXTENSIONS),
+            )
         logger.info("Scanned %s: %d file(s) for tenant='%s'", cfg.knowledge_dir, len(docs), tenant_id)
         return docs
 
@@ -119,11 +133,11 @@ def rag_knowledge_folder_sync():
         cfg = PipelineConfig.from_env()
         repo = VectorRepository(cfg.rag_db_url)
 
-        by_tenant: dict[str, list[str]] = {}
-        for doc in docs:
-            by_tenant.setdefault(doc["tenant_id"], []).append(doc["source_uri"])
-        if tenant_filter != "all":
-            by_tenant.setdefault(tenant_filter, [])
+        by_tenant = plan_reconciliation(
+            docs, tenant_filter, repo.list_local_tenants("file://conhecimento/")
+        )
+        if not by_tenant:
+            logger.warning("Reconciliacao ignorada: nenhum arquivo encontrado na pasta, nada sera apagado")
 
         deleted_total = sum(
             repo.delete_missing_sources(tid, "file://conhecimento/", uris)
